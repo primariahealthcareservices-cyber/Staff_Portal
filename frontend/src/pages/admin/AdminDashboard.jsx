@@ -1,0 +1,1134 @@
+import { useState, useEffect, useContext, useCallback } from "react";
+import { AuthContext } from "../../context/AuthContext";
+import "./AdminDashboard.css";
+
+const API = "http://localhost:5000/api";
+
+function authHeaders() {
+  const token = localStorage.getItem("token");
+  return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+}
+
+// ─── Sidebar ──────────────────────────────────────────────────────────────────
+function Sidebar({ active, setActive, unreadCount, onLogout }) {
+  const links = [
+    { key: "dashboard",    label: "Dashboard",         icon: "🏠" },
+    { key: "users",        label: "User Management",   icon: "👥" },
+    { key: "leaves",       label: "Leave Requests",    icon: "📋" },
+    { key: "attendance",   label: "All Attendance",    icon: "📅" },
+    { key: "workreports",  label: "Work Reports",      icon: "📊" },
+    { key: "register",     label: "Register Employee", icon: "➕" },
+    { key: "notifications",label: "Notifications",     icon: "🔔", badge: unreadCount },
+    { key: "profile",      label: "Profile",           icon: "👤" },
+  ];
+
+  return (
+    <div className="ad-sidebar">
+      <div className="ad-sidebar-brand">
+        <div className="ad-sidebar-brand-icon">⚙️</div>
+        <div>
+          <div className="ad-sidebar-brand-title">Admin Panel</div>
+          <div className="ad-sidebar-brand-sub">Full System Control</div>
+        </div>
+      </div>
+
+      <div className="ad-sidebar-section">Navigation</div>
+      <nav>
+        {links.map((l) => (
+          <div
+            key={l.key}
+            className={`ad-nav-link${active === l.key ? " active" : ""}`}
+            onClick={() => setActive(l.key)}
+          >
+            <span className="nav-icon">{l.icon}</span>
+            <span style={{ flex: 1 }}>{l.label}</span>
+            {l.badge > 0 && <span className="ad-badge-dot">{l.badge}</span>}
+          </div>
+        ))}
+      </nav>
+
+      <div className="ad-sidebar-footer">
+        <div className="ad-logout-btn" onClick={onLogout}>
+          <span className="nav-icon">🚪</span> Logout
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Dashboard Tab ────────────────────────────────────────────────────────────
+function DashboardTab({ user, leaves, attendance, allUsers }) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const pending      = leaves.filter((l) => l.status === "pending").length;
+  const todayPresent = attendance.filter((a) => a.date === todayStr && a.status === "present").length;
+  const totalUsers   = allUsers.length;
+  const totalEmployees = allUsers.filter((u) => u.role === "employee").length;
+  const totalManagers  = allUsers.filter((u) => u.role === "manager").length;
+  const activeUsers    = allUsers.filter((u) => u.is_active).length;
+  const todayAbsent    = totalEmployees - todayPresent;
+
+  // Department breakdown
+  const deptMap = {};
+  allUsers.forEach((u) => {
+    const dept = u.department || "Unassigned";
+    deptMap[dept] = (deptMap[dept] || 0) + 1;
+  });
+  const depts = Object.entries(deptMap).sort((a, b) => b[1] - a[1]);
+  const maxDept = depts[0]?.[1] || 1;
+
+  // Attendance rate for this month
+  const thisMonth = todayStr.slice(0, 7);
+  const monthRecords = attendance.filter((a) => a.date.startsWith(thisMonth));
+  const monthPresent = monthRecords.filter((a) => a.status === "present").length;
+  const attendanceRate = monthRecords.length > 0
+    ? Math.round((monthPresent / monthRecords.length) * 100)
+    : 0;
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">Admin Dashboard</h2>
+          <p className="ad-page-subtitle">
+            Welcome back, <strong>{user?.name}</strong> ·{" "}
+            {new Date().toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
+          </p>
+        </div>
+      </div>
+
+      {/* Top stat cards */}
+      <div className="ad-stats-grid">
+        <div className="ad-stat-card blue">
+          <div className="ad-stat-icon blue">👥</div>
+          <div className="ad-stat-value">{totalUsers}</div>
+          <div className="ad-stat-label">Total Users</div>
+        </div>
+        <div className="ad-stat-card green">
+          <div className="ad-stat-icon green">✅</div>
+          <div className="ad-stat-value">{todayPresent}</div>
+          <div className="ad-stat-label">Present Today</div>
+        </div>
+        <div className="ad-stat-card red">
+          <div className="ad-stat-icon red">❌</div>
+          <div className="ad-stat-value">{todayAbsent}</div>
+          <div className="ad-stat-label">Absent Today</div>
+        </div>
+        <div className="ad-stat-card orange">
+          <div className="ad-stat-icon orange">⏳</div>
+          <div className="ad-stat-value">{pending}</div>
+          <div className="ad-stat-label">Pending Leaves</div>
+        </div>
+      </div>
+
+      {/* Second row */}
+      <div className="ad-stats-grid-6">
+        <div className="ad-stat-card purple">
+          <div className="ad-stat-icon purple">🧑‍💼</div>
+          <div className="ad-stat-value">{totalEmployees}</div>
+          <div className="ad-stat-label">Employees</div>
+        </div>
+        <div className="ad-stat-card teal">
+          <div className="ad-stat-icon teal">🛡️</div>
+          <div className="ad-stat-value">{totalManagers}</div>
+          <div className="ad-stat-label">Managers</div>
+        </div>
+        <div className="ad-stat-card green">
+          <div className="ad-stat-icon green">📈</div>
+          <div className="ad-stat-value">{attendanceRate}%</div>
+          <div className="ad-stat-label">Attendance Rate (This Month)</div>
+        </div>
+      </div>
+
+      <div className="ad-grid-2">
+        {/* Department Breakdown */}
+        <div className="ad-card">
+          <div className="ad-card-title">🏢 Employees by Department</div>
+          {depts.length === 0 ? (
+            <div className="ad-empty"><div className="ad-empty-icon">📂</div>No departments found.</div>
+          ) : depts.map(([dept, count]) => (
+            <div className="ad-dept-bar" key={dept}>
+              <span className="ad-dept-bar-label">{dept}</span>
+              <div className="ad-dept-bar-track">
+                <div className="ad-dept-bar-fill" style={{ width: `${(count / maxDept) * 100}%` }} />
+              </div>
+              <span className="ad-dept-bar-count">{count}</span>
+            </div>
+          ))}
+        </div>
+
+        {/* Pending Leaves */}
+        <div className="ad-card">
+          <div className="ad-card-title">📋 Pending Leave Requests</div>
+          {leaves.filter((l) => l.status === "pending").length === 0 ? (
+            <div className="ad-empty"><div className="ad-empty-icon">✅</div>No pending requests.</div>
+          ) : (
+            <div className="ad-table-wrap">
+              <table className="ad-table">
+                <thead>
+                  <tr>
+                    <th>Employee</th><th>Type</th><th>From</th><th>To</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {leaves.filter((l) => l.status === "pending").slice(0, 6).map((l) => (
+                    <tr key={l.id}>
+                      <td style={{ fontWeight: 500 }}>{l.user_name}</td>
+                      <td><span className="ad-badge pending">{l.leave_type}</span></td>
+                      <td>{l.from_date}</td>
+                      <td>{l.to_date}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Today's Attendance */}
+      <div className="ad-card">
+        <div className="ad-card-title">📅 Today's Attendance — {todayStr}</div>
+        {attendance.filter((a) => a.date === todayStr).length === 0 ? (
+          <div className="ad-empty"><div className="ad-empty-icon">📭</div>No records for today yet.</div>
+        ) : (
+          <div className="ad-table-wrap">
+            <table className="ad-table">
+              <thead>
+                <tr><th>Employee</th><th>Email</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {attendance.filter((a) => a.date === todayStr).map((a) => (
+                  <tr key={a.id}>
+                    <td style={{ fontWeight: 500 }}>{a.user_name}</td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
+                    <td><span className={`ad-badge ${a.status}`}>{a.status === "present" ? "✓ Present" : "✗ Absent"}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── User Management Tab ──────────────────────────────────────────────────────
+function UserManagementTab({ allUsers, onRefresh }) {
+  const [search, setSearch]       = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [msg, setMsg] = useState({ text: "", ok: true });
+
+  const filtered = allUsers.filter((u) => {
+    const matchSearch = u.name?.toLowerCase().includes(search.toLowerCase()) ||
+                        u.email?.toLowerCase().includes(search.toLowerCase()) ||
+                        u.department?.toLowerCase().includes(search.toLowerCase());
+    const matchRole   = roleFilter === "all" || u.role === roleFilter;
+    const matchStatus = statusFilter === "all"
+      || (statusFilter === "active" && u.is_active)
+      || (statusFilter === "inactive" && !u.is_active);
+    return matchSearch && matchRole && matchStatus;
+  });
+
+  async function toggleActive(userId, currentState) {
+    try {
+      const res = await fetch(`${API}/auth/users/${userId}/toggle-active`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ is_active: !currentState }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed");
+      setMsg({ text: `User ${!currentState ? "activated" : "deactivated"} successfully.`, ok: true });
+      onRefresh();
+    } catch (err) {
+      setMsg({ text: err.message, ok: false });
+    }
+  }
+
+  async function changeRole(userId, newRole) {
+    try {
+      const res = await fetch(`${API}/auth/users/${userId}/role`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ role: newRole }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed");
+      setMsg({ text: "Role updated successfully.", ok: true });
+      onRefresh();
+    } catch (err) {
+      setMsg({ text: err.message, ok: false });
+    }
+  }
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">User Management</h2>
+          <p className="ad-page-subtitle">{allUsers.length} total users in the system</p>
+        </div>
+      </div>
+
+      {msg.text && (
+        <div className={`ad-alert ${msg.ok ? "ad-alert-success" : "ad-alert-error"}`}
+          style={{ marginBottom: 16 }}>
+          {msg.text}
+        </div>
+      )}
+
+      <div className="ad-card">
+        <div className="ad-toolbar">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              className="ad-search-input"
+              placeholder="Search name, email, department…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <select className="ad-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+              <option value="all">All Roles</option>
+              <option value="employee">Employee</option>
+              <option value="manager">Manager</option>
+              <option value="admin">Admin</option>
+            </select>
+            <select className="ad-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All Status</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+          <div style={{ fontSize: 13, color: "#64748b" }}>{filtered.length} users</div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="ad-empty"><div className="ad-empty-icon">👤</div>No users match your filters.</div>
+        ) : (
+          <div className="ad-table-wrap">
+            <table className="ad-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Department</th>
+                  <th>Designation</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((u, i) => (
+                  <tr key={u.id}>
+                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{u.name}</div>
+                      <div style={{ fontSize: 11, color: "#94a3b8" }}>ID #{u.id}</div>
+                    </td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{u.email}</td>
+                    <td>{u.department || <span style={{ color: "#94a3b8" }}>—</span>}</td>
+                    <td style={{ fontSize: 13 }}>{u.designation || <span style={{ color: "#94a3b8" }}>—</span>}</td>
+                    <td>
+                      <select
+                        className="ad-select"
+                        style={{ fontSize: 12, padding: "4px 8px" }}
+                        value={u.role}
+                        onChange={(e) => changeRole(u.id, e.target.value)}
+                      >
+                        <option value="employee">Employee</option>
+                        <option value="manager">Manager</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </td>
+                    <td>
+                      <span className={`ad-badge ${u.is_active ? "active" : "inactive"}`}>
+                        {u.is_active ? "Active" : "Inactive"}
+                      </span>
+                    </td>
+                    <td>
+                      <button
+                        className={`ad-btn ad-btn-sm ${u.is_active ? "ad-btn-danger" : "ad-btn-success"}`}
+                        onClick={() => toggleActive(u.id, u.is_active)}
+                      >
+                        {u.is_active ? "Deactivate" : "Activate"}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Leave Requests Tab ───────────────────────────────────────────────────────
+function LeavesTab({ leaves, onAction }) {
+  const [filter, setFilter] = useState("all");
+  const filtered = filter === "all" ? leaves : leaves.filter((l) => l.status === filter);
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">Leave Requests</h2>
+          <p className="ad-page-subtitle">{leaves.length} total requests</p>
+        </div>
+      </div>
+
+      <div className="ad-card">
+        <div className="ad-toolbar">
+          <div className="ad-filter-group">
+            {["all", "pending", "approved", "rejected"].map((f) => (
+              <button
+                key={f}
+                className={`ad-filter-btn${filter === f ? " active" : ""}`}
+                onClick={() => setFilter(f)}
+              >
+                {f.charAt(0).toUpperCase() + f.slice(1)}
+                {" "}({(f === "all" ? leaves : leaves.filter((l) => l.status === f)).length})
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="ad-empty"><div className="ad-empty-icon">📋</div>No records found.</div>
+        ) : (
+          <div className="ad-table-wrap">
+            <table className="ad-table">
+              <thead>
+                <tr>
+                  <th>Employee</th><th>Type</th><th>From</th><th>To</th>
+                  <th>Reason</th><th>Status</th><th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((l) => (
+                  <tr key={l.id}>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{l.user_name}</div>
+                      <div style={{ fontSize: 12, color: "#64748b" }}>{l.user_email}</div>
+                    </td>
+                    <td>{l.leave_type}</td>
+                    <td>{l.from_date}</td>
+                    <td>{l.to_date}</td>
+                    <td style={{ maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.reason}</td>
+                    <td><span className={`ad-badge ${l.status}`}>{l.status}</span></td>
+                    <td>
+                      {l.status === "pending" && (
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button className="ad-btn ad-btn-success ad-btn-sm" onClick={() => onAction(l.id, "approved")}>✓ Approve</button>
+                          <button className="ad-btn ad-btn-danger ad-btn-sm" onClick={() => onAction(l.id, "rejected")}>✕ Reject</button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Monthly Attendance Modal ─────────────────────────────────────────────────
+function MonthlyAttendanceModal({ employee, onClose }) {
+  const [records, setRecords] = useState([]);
+  const [month, setMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  });
+
+  useEffect(() => {
+    fetch(`${API}/attendance/employee/${employee.user_id}?month=${month}`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => setRecords(d.attendance || []));
+  }, [employee.user_id, month]);
+
+  const [year, mon] = month.split("-").map(Number);
+  const daysInMonth = new Date(year, mon, 0).getDate();
+  const firstDay    = new Date(year, mon - 1, 1).getDay();
+  const today       = new Date().toISOString().split("T")[0];
+
+  const dateMap = {};
+  records.forEach((r) => { dateMap[r.date] = r.status; });
+
+  const presentDays  = records.filter((r) => r.status === "present").length;
+  const absentDays   = records.filter((r) => r.status === "absent").length;
+  const totalLogged  = records.length;
+
+  const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+  return (
+    <div className="ad-modal-overlay" onClick={onClose}>
+      <div className="ad-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="ad-modal-header">
+          <div>
+            <h3 style={{ margin: 0, color: "#0f172a" }}>📅 Monthly Attendance</h3>
+            <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>{employee.user_name}</p>
+          </div>
+          <button className="ad-modal-close" onClick={onClose}>×</button>
+        </div>
+
+        <div style={{ marginBottom: 16 }}>
+          <input
+            type="month"
+            className="ad-select"
+            value={month}
+            onChange={(e) => setMonth(e.target.value)}
+          />
+        </div>
+
+        <div className="ad-attendance-summary">
+          <div className="ad-att-sum-card total">
+            <div className="value">{totalLogged}</div>
+            <div className="label">Working Days</div>
+          </div>
+          <div className="ad-att-sum-card present">
+            <div className="value">{presentDays}</div>
+            <div className="label">Present</div>
+          </div>
+          <div className="ad-att-sum-card absent">
+            <div className="value">{absentDays}</div>
+            <div className="label">Absent</div>
+          </div>
+          <div className="ad-att-sum-card rate">
+            <div className="value">{presentDays}/{daysInMonth}</div>
+            <div className="label">Attendance</div>
+          </div>
+        </div>
+
+        <div className="ad-calendar-grid">
+          {DAY_NAMES.map((d) => <div key={d} className="ad-cal-header">{d}</div>)}
+          {Array.from({ length: firstDay }, (_, i) => <div key={`e${i}`} className="ad-cal-day empty" />)}
+          {Array.from({ length: daysInMonth }, (_, i) => {
+            const day     = i + 1;
+            const dateStr = `${month}-${String(day).padStart(2, "0")}`;
+            const status  = dateMap[dateStr];
+            let cls = dateStr > today ? "future" : status === "present" ? "present" : status === "absent" ? "absent" : "empty";
+            return (
+              <div key={day} className={`ad-cal-day ${cls}`} title={status || ""}>
+                {day}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Attendance Tab ───────────────────────────────────────────────────────────
+function AttendanceTab({ attendance }) {
+  const [search, setSearch]           = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [dateFilter, setDateFilter]   = useState("");
+  const [selectedEmployee, setSelectedEmployee] = useState(null);
+
+  const filtered = attendance.filter((a) => {
+    const matchSearch = a.user_name?.toLowerCase().includes(search.toLowerCase()) ||
+                        a.user_email?.toLowerCase().includes(search.toLowerCase());
+    const matchStatus = statusFilter === "all" || a.status === statusFilter;
+    const matchDate   = !dateFilter || a.date === dateFilter;
+    return matchSearch && matchStatus && matchDate;
+  });
+
+  // Unique employees for the "View Monthly" table
+  const uniqueEmployees = [...new Map(attendance.map((r) => [r.user_id, r])).values()];
+
+  function handleExport() {
+    const token = localStorage.getItem("token");
+    fetch(`${API}/attendance/export`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.blob())
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a   = document.createElement("a");
+        a.href = url; a.download = "attendance_report.csv"; a.click();
+        URL.revokeObjectURL(url);
+      });
+  }
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">All Attendance</h2>
+          <p className="ad-page-subtitle">{attendance.length} total records</p>
+        </div>
+        <button className="ad-btn ad-btn-export" onClick={handleExport}>⬇ Export CSV</button>
+      </div>
+
+      {/* Employee list with monthly view */}
+      <div className="ad-card" style={{ marginBottom: 20 }}>
+        <div className="ad-card-title">👥 Employees — Click "View" for Monthly Attendance</div>
+        {uniqueEmployees.length === 0 ? (
+          <div className="ad-empty"><div className="ad-empty-icon">👥</div>No employees found.</div>
+        ) : (
+          <div className="ad-table-wrap">
+            <table className="ad-table">
+              <thead>
+                <tr><th>Employee</th><th>Email</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                {uniqueEmployees.map((emp) => (
+                  <tr key={emp.user_id}>
+                    <td style={{ fontWeight: 500 }}>{emp.user_name}</td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{emp.user_email}</td>
+                    <td>
+                      <button
+                        className="ad-btn ad-btn-info ad-btn-sm"
+                        onClick={() => setSelectedEmployee(emp)}
+                      >
+                        📅 View Monthly
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* All records with filters */}
+      <div className="ad-card">
+        <div className="ad-card-title">📋 All Attendance Records</div>
+        <div className="ad-toolbar">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              className="ad-search-input"
+              placeholder="Search employee…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <input
+              type="date"
+              className="ad-select"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+            />
+            <select className="ad-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All Status</option>
+              <option value="present">Present</option>
+              <option value="absent">Absent</option>
+            </select>
+          </div>
+          <div style={{ fontSize: 13, color: "#64748b" }}>{filtered.length} records</div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="ad-empty"><div className="ad-empty-icon">📭</div>No records match your filters.</div>
+        ) : (
+          <div className="ad-table-wrap">
+            <table className="ad-table">
+              <thead>
+                <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {filtered.map((a, i) => (
+                  <tr key={a.id}>
+                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
+                    <td style={{ fontWeight: 500 }}>{a.user_name}</td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
+                    <td>{a.date}</td>
+                    <td><span className={`ad-badge ${a.status}`}>{a.status === "present" ? "✓ Present" : "✗ Absent"}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {selectedEmployee && (
+        <MonthlyAttendanceModal employee={selectedEmployee} onClose={() => setSelectedEmployee(null)} />
+      )}
+    </div>
+  );
+}
+
+// ─── Work Reports Tab ─────────────────────────────────────────────────────────
+function WorkReportsTab() {
+  const [reports, setReports] = useState([]);
+  const [filter, setFilter]   = useState("all");
+  const [search, setSearch]   = useState("");
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    const url = filter === "all" ? `${API}/workreports/all` : `${API}/workreports/all?type=${filter}`;
+    fetch(url, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => setReports(d.reports || []))
+      .finally(() => setLoading(false));
+  }, [filter]);
+
+  function handleDownload(id, filename) {
+    const token = localStorage.getItem("token");
+    fetch(`${API}/workreports/download/${id}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.blob())
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = filename; a.click();
+        URL.revokeObjectURL(url);
+      });
+  }
+
+  const filtered = reports.filter((r) =>
+    r.user_name?.toLowerCase().includes(search.toLowerCase()) ||
+    r.title?.toLowerCase().includes(search.toLowerCase())
+  );
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">Work Reports</h2>
+          <p className="ad-page-subtitle">All submitted employee reports</p>
+        </div>
+      </div>
+
+      <div className="ad-grid-3">
+        {[
+          { label: "Total Reports",   value: reports.length,                                         color: "blue"   },
+          { label: "Weekly Reports",  value: reports.filter((r) => r.report_type === "weekly").length,  color: "purple" },
+          { label: "Monthly Reports", value: reports.filter((r) => r.report_type === "monthly").length, color: "orange" },
+        ].map((s) => (
+          <div key={s.label} className={`ad-stat-card ${s.color}`}>
+            <div className="ad-stat-value">{s.value}</div>
+            <div className="ad-stat-label">{s.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="ad-card">
+        <div className="ad-toolbar">
+          <div className="ad-filter-group">
+            {["all", "weekly", "monthly"].map((f) => (
+              <button key={f} className={`ad-filter-btn${filter === f ? " active" : ""}`} onClick={() => setFilter(f)}>
+                {f.charAt(0).toUpperCase() + f.slice(1)}
+              </button>
+            ))}
+          </div>
+          <input
+            className="ad-search-input"
+            placeholder="Search by employee or title…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        {loading ? (
+          <div className="ad-loading">⏳ Loading reports…</div>
+        ) : filtered.length === 0 ? (
+          <div className="ad-empty"><div className="ad-empty-icon">📄</div>No reports found.</div>
+        ) : (
+          <div className="ad-table-wrap">
+            <table className="ad-table">
+              <thead>
+                <tr><th>#</th><th>Employee</th><th>Type</th><th>Period</th><th>Title</th><th>Submitted</th><th>Download</th></tr>
+              </thead>
+              <tbody>
+                {filtered.map((r, i) => (
+                  <tr key={r.id}>
+                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{r.user_name}</div>
+                      <div style={{ fontSize: 12, color: "#94a3b8" }}>{r.user_email}</div>
+                    </td>
+                    <td>
+                      <span className="ad-badge" style={{
+                        background: r.report_type === "weekly" ? "#dbeafe" : "#fef9c3",
+                        color: r.report_type === "weekly" ? "#1d4ed8" : "#854d0e",
+                      }}>
+                        {r.report_type === "weekly" ? "Weekly" : "Monthly"}
+                      </span>
+                    </td>
+                    <td>{r.period_label}</td>
+                    <td>{r.title}</td>
+                    <td style={{ fontSize: 12, color: "#64748b" }}>{r.submitted_at}</td>
+                    <td>
+                      <button className="ad-btn ad-btn-info ad-btn-sm" onClick={() => handleDownload(r.id, r.pdf_filename)}>
+                        ⬇ Download
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Register Employee Tab ────────────────────────────────────────────────────
+function RegisterEmployeeTab() {
+  const [form, setForm] = useState({
+    name: "", email: "", password: "", phone: "", location: "",
+    designation: "", department: "", role: "employee",
+  });
+  const [profileImage, setProfileImage] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [msg, setMsg]     = useState({ text: "", ok: true });
+  const [loading, setLoading] = useState(false);
+
+  function handleImageChange(e) {
+    const file = e.target.files[0];
+    if (file) {
+      setProfileImage(file);
+      const reader = new FileReader();
+      reader.onloadend = () => setImagePreview(reader.result);
+      reader.readAsDataURL(file);
+    }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setLoading(true);
+    setMsg({ text: "", ok: true });
+    const formData = new FormData();
+    Object.entries(form).forEach(([k, v]) => formData.append(k, v));
+    if (profileImage) formData.append("profile_image", profileImage);
+    const token = localStorage.getItem("token");
+    try {
+      const res  = await fetch(`${API}/auth/register-employee`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to register");
+      setMsg({ text: "✓ Employee registered successfully!", ok: true });
+      setForm({ name: "", email: "", password: "", phone: "", location: "", designation: "", department: "", role: "employee" });
+      setProfileImage(null); setImagePreview(null);
+    } catch (err) {
+      setMsg({ text: err.message, ok: false });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">Register Employee</h2>
+          <p className="ad-page-subtitle">Add a new user to the system</p>
+        </div>
+      </div>
+
+      <div className="ad-card" style={{ maxWidth: 760 }}>
+        {msg.text && <div className={`ad-alert ${msg.ok ? "ad-alert-success" : "ad-alert-error"}`}>{msg.text}</div>}
+
+        <form onSubmit={handleSubmit}>
+          {/* Profile Image */}
+          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24 }}>
+            {imagePreview ? (
+              <img src={imagePreview} alt="Preview" style={{ width: 80, height: 80, borderRadius: "50%", objectFit: "cover", border: "3px solid #e2e8f0" }} />
+            ) : (
+              <div className="ad-profile-avatar-placeholder">📷</div>
+            )}
+            <div>
+              <label className="ad-label" style={{ marginBottom: 6, display: "block" }}>Profile Photo</label>
+              <input type="file" accept="image/*" onChange={handleImageChange} style={{ fontSize: 13, color: "#64748b" }} />
+              <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 4 }}>JPG, PNG · Max 5MB</div>
+            </div>
+          </div>
+
+          <div className="ad-form-grid">
+            <div className="ad-form-group">
+              <label className="ad-label">Full Name *</label>
+              <input className="ad-input" required placeholder="e.g. Rahul Sharma" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </div>
+            <div className="ad-form-group">
+              <label className="ad-label">Email Address *</label>
+              <input className="ad-input" type="email" required placeholder="rahul@company.com" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+            </div>
+            <div className="ad-form-group">
+              <label className="ad-label">Password *</label>
+              <input className="ad-input" type="password" required placeholder="Min. 6 characters" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            </div>
+            <div className="ad-form-group">
+              <label className="ad-label">Phone Number</label>
+              <input className="ad-input" placeholder="+91 9876543210" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+            </div>
+            <div className="ad-form-group">
+              <label className="ad-label">Location</label>
+              <input className="ad-input" placeholder="e.g. Hyderabad" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
+            </div>
+            <div className="ad-form-group">
+              <label className="ad-label">Role</label>
+              <select className="ad-input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                <option value="employee">Employee</option>
+                <option value="manager">Manager</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <div className="ad-form-group">
+              <label className="ad-label">Designation</label>
+              <input className="ad-input" placeholder="e.g. Software Engineer" value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} />
+            </div>
+            <div className="ad-form-group">
+              <label className="ad-label">Department</label>
+              <input className="ad-input" placeholder="e.g. Engineering" value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} />
+            </div>
+          </div>
+
+          <div style={{ marginTop: 24, display: "flex", gap: 12 }}>
+            <button type="submit" className="ad-btn ad-btn-primary" disabled={loading}>
+              {loading ? "⏳ Registering…" : "➕ Register User"}
+            </button>
+            <button type="button" className="ad-btn ad-btn-secondary" onClick={() => {
+              setForm({ name: "", email: "", password: "", phone: "", location: "", designation: "", department: "", role: "employee" });
+              setImagePreview(null); setProfileImage(null); setMsg({ text: "", ok: true });
+            }}>Clear</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ─── Notifications Tab ────────────────────────────────────────────────────────
+function NotificationsTab({ onRead }) {
+  const [notifs, setNotifs]   = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  function fetchNotifs() {
+    setLoading(true);
+    fetch(`${API}/notifications/my`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => { setNotifs(d.notifications || []); onRead(); setLoading(false); });
+  }
+
+  useEffect(() => { fetchNotifs(); }, []);
+
+  function markRead(id) {
+    fetch(`${API}/notifications/read/${id}`, { method: "PUT", headers: authHeaders() })
+      .then(() => setNotifs((prev) => prev.map((n) => n.id === id ? { ...n, is_read: true } : n)));
+  }
+
+  function markAllRead() {
+    fetch(`${API}/notifications/read-all`, { method: "PUT", headers: authHeaders() })
+      .then(() => { setNotifs((prev) => prev.map((n) => ({ ...n, is_read: true }))); onRead(); });
+  }
+
+  const unread = notifs.filter((n) => !n.is_read).length;
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">Notifications</h2>
+          <p className="ad-page-subtitle">{unread} unread</p>
+        </div>
+        {unread > 0 && (
+          <button className="ad-btn ad-btn-secondary" onClick={markAllRead}>✓ Mark All as Read</button>
+        )}
+      </div>
+
+      <div className="ad-card">
+        {loading ? (
+          <div className="ad-loading">⏳ Loading notifications…</div>
+        ) : notifs.length === 0 ? (
+          <div className="ad-empty"><div className="ad-empty-icon">🔔</div>No notifications.</div>
+        ) : notifs.map((n) => (
+          <div key={n.id} className={`ad-notif-item ${n.is_read ? "read" : "unread"}`}>
+            {!n.is_read && <div className="ad-notif-dot" />}
+            <p style={{ margin: 0, flex: 1, color: n.is_read ? "#555" : "#1a1a1a", fontSize: 14 }}>{n.message}</p>
+            {!n.is_read && (
+              <button className="ad-btn ad-btn-secondary ad-btn-sm" onClick={() => markRead(n.id)}>
+                Mark Read
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Profile Tab ─────────────────────────────────────────────────────────────
+function ProfileTab() {
+  const [profile, setProfile]   = useState(null);
+  const [form, setForm]         = useState({});
+  const [editing, setEditing]   = useState(false);
+  const [msg, setMsg]           = useState({ text: "", ok: true });
+  const [toggling2FA, set2FAToggling] = useState(false);
+
+  useEffect(() => {
+    fetch(`${API}/profile/me`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => {
+        setProfile(d);
+        setForm({ name: d.name, phone: d.phone || "", location: d.location || "" });
+      });
+  }, []);
+
+  function handleSave() {
+    fetch(`${API}/profile/update`, { method: "PUT", headers: authHeaders(), body: JSON.stringify(form) })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.error) setMsg({ text: d.error, ok: false });
+        else { setMsg({ text: "Profile updated!", ok: true }); setEditing(false); setProfile({ ...profile, ...form }); }
+      });
+  }
+
+  async function toggle2FA() {
+    set2FAToggling(true);
+    try {
+      const endpoint = profile.two_fa_enabled
+        ? `${API}/auth/2fa/disable`
+        : `${API}/auth/2fa/enable`;
+      const res  = await fetch(endpoint, { method: "POST", headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed");
+      setProfile((p) => ({ ...p, two_fa_enabled: !p.two_fa_enabled }));
+      setMsg({ text: profile.two_fa_enabled ? "2FA disabled." : "2FA enabled. Use the OTP sent to your email on next login.", ok: true });
+    } catch (err) {
+      setMsg({ text: err.message, ok: false });
+    } finally {
+      set2FAToggling(false);
+    }
+  }
+
+  if (!profile) return <div className="ad-loading">⏳ Loading profile…</div>;
+
+  const initials = profile.name?.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
+
+  return (
+    <div>
+      <div className="ad-page-header">
+        <div>
+          <h2 className="ad-page-title">My Profile</h2>
+          <p className="ad-page-subtitle">Manage your personal information and security</p>
+        </div>
+      </div>
+
+      <div className="ad-card" style={{ maxWidth: 700 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9" }}>
+          <div className="ad-profile-avatar-placeholder">{initials}</div>
+          <div>
+            <div style={{ fontSize: 20, fontWeight: 700, color: "#0f172a" }}>{profile.name}</div>
+            <div style={{ fontSize: 13, color: "#64748b" }}>{profile.email}</div>
+            <span className={`ad-badge ${profile.role}`} style={{ marginTop: 6 }}>{profile.role}</span>
+          </div>
+          {!editing && (
+            <button className="ad-btn ad-btn-secondary" style={{ marginLeft: "auto" }} onClick={() => setEditing(true)}>
+              ✏️ Edit
+            </button>
+          )}
+        </div>
+
+        {msg.text && <div className={`ad-alert ${msg.ok ? "ad-alert-success" : "ad-alert-error"}`}>{msg.text}</div>}
+
+        <div className="ad-form-grid" style={{ marginBottom: 24 }}>
+          {["name", "phone", "location"].map((field) => (
+            <div key={field} className="ad-form-group">
+              <label className="ad-label">{field.charAt(0).toUpperCase() + field.slice(1)}</label>
+              {editing ? (
+                <input className="ad-input" value={form[field]} onChange={(e) => setForm({ ...form, [field]: e.target.value })} />
+              ) : (
+                <div style={{ padding: "8px 0", fontSize: 15, color: "#1e293b", fontWeight: 500, borderBottom: "1px solid #f1f5f9" }}>
+                  {profile[field] || "—"}
+                </div>
+              )}
+            </div>
+          ))}
+          <div className="ad-form-group">
+            <label className="ad-label">Email</label>
+            <div style={{ padding: "8px 0", fontSize: 15, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>{profile.email}</div>
+          </div>
+        </div>
+
+        {editing && (
+          <div style={{ marginBottom: 24, display: "flex", gap: 10 }}>
+            <button className="ad-btn ad-btn-primary" onClick={handleSave}>Save Changes</button>
+            <button className="ad-btn ad-btn-secondary" onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        )}
+
+        {/* 2FA Section — Admin only */}
+        <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: 20 }}>
+          <div style={{ fontWeight: 600, fontSize: 15, color: "#1e293b", marginBottom: 4 }}>🔐 Two-Factor Authentication</div>
+          <p style={{ fontSize: 13, color: "#64748b", margin: "0 0 14px" }}>
+            When enabled, a one-time OTP will be sent to your email on every login.
+          </p>
+          <div className="ad-toggle-wrap">
+            <label className="ad-toggle">
+              <input
+                type="checkbox"
+                checked={!!profile.two_fa_enabled}
+                onChange={toggle2FA}
+                disabled={toggling2FA}
+              />
+              <span className="ad-toggle-slider" />
+            </label>
+            <span style={{ fontSize: 14, color: profile.two_fa_enabled ? "#065f46" : "#64748b", fontWeight: 500 }}>
+              {toggling2FA ? "Updating…" : profile.two_fa_enabled ? "2FA is ON" : "2FA is OFF"}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+const AdminDashboard = () => {
+  const { user, logout } = useContext(AuthContext);
+  const [active, setActive]       = useState("dashboard");
+  const [leaves, setLeaves]       = useState([]);
+  const [attendance, setAttendance] = useState([]);
+  const [allUsers, setAllUsers]   = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const fetchAll = useCallback(() => {
+    fetch(`${API}/leave/all`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) => setLeaves(d.leaves || []));
+    fetch(`${API}/attendance/all`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) => setAttendance(d.attendance || []));
+    fetch(`${API}/notifications/my`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) =>
+        setUnreadCount((d.notifications || []).filter((n) => !n.is_read).length)
+      );
+    fetch(`${API}/auth/employees`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) => setAllUsers(d.employees || []));
+  }, []);
+
+  useEffect(() => { fetchAll(); }, [active]);
+
+  function handleLeaveAction(id, status) {
+    fetch(`${API}/leave/update/${id}`, {
+      method: "PUT", headers: authHeaders(), body: JSON.stringify({ status }),
+    }).then(() => fetchAll());
+  }
+
+  return (
+    <div className="ad-layout">
+      <Sidebar active={active} setActive={setActive} unreadCount={unreadCount} onLogout={logout} />
+      <main className="ad-main">
+        {active === "dashboard"     && <DashboardTab user={user} leaves={leaves} attendance={attendance} allUsers={allUsers} />}
+        {active === "users"         && <UserManagementTab allUsers={allUsers} onRefresh={fetchAll} />}
+        {active === "leaves"        && <LeavesTab leaves={leaves} onAction={handleLeaveAction} />}
+        {active === "attendance"    && <AttendanceTab attendance={attendance} />}
+        {active === "workreports"   && <WorkReportsTab />}
+        {active === "register"      && <RegisterEmployeeTab />}
+        {active === "notifications" && <NotificationsTab onRead={fetchAll} />}
+        {active === "profile"       && <ProfileTab />}
+      </main>
+    </div>
+  );
+};
+
+export default AdminDashboard;

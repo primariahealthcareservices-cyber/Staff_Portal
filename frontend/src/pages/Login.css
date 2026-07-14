@@ -1,0 +1,666 @@
+/* ============================================================
+   Primaria Staff Management — Login Page
+   Responsive: Mobile / Tablet / Laptop / Desktop
+   ============================================================ */
+
+/* ---------- Google Font Import ---------- */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+
+/* ---------- CSS Custom Properties ---------- */
+:root {
+  --navy:        #0D1B3E;
+  --navy-light:  #162447;
+  --gold:        #C9A84C;
+  --gold-light:  #E8C96A;
+  --white:       #FFFFFF;
+  --slate-bg:    #F0F4FA;
+  --border:      #D6E0F0;
+  --text-main:   #1A2340;
+  --text-muted:  #6B7A99;
+  --success:     #2D9E6B;
+  --success-h:   #24845A;
+  --error:       #D94040;
+  --radius-card: 20px;
+  --radius-inp:  10px;
+  --shadow-card: 0 20px 60px rgba(13, 27, 62, 0.15),
+                 0 4px 16px rgba(13, 27, 62, 0.08);
+  --transition:  0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ---------- Reset & Base ---------- */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background: var(--slate-bg);
+  color: var(--text-main);
+  line-height: 1.5;
+  min-height: 100vh;
+}
+
+/* ============================================================
+   SPLASH OVERLAY — logo animation on page load
+   ============================================================ */
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 20px;
+
+  /* Fade out the whole overlay after animation completes */
+  animation: splashFadeOut 0.5s ease-out 2.8s forwards;
+  pointer-events: none; /* allow clicks through once fading */
+}
+
+.splash-logo {
+    width: min(70vw, 500px);
+    height: auto;
+    object-fit: contain;
+    opacity: 0;
+    transform: scale(.7);
+    animation: splashLogoIn 1s cubic-bezier(.34,1.56,.64,1) .3s forwards;
+    filter: drop-shadow(0 15px 45px rgba(201,168,76,.35));
+}
+
+.splash-tagline {
+    font-size: 1.2rem;
+    font-weight: 600;
+    color: #5f6368;
+    letter-spacing: 3px;
+    margin-top: 20px;
+}
+
+.splash-overlay {
+    gap: 30px;
+}
+
+@keyframes splashLogoIn {
+  0%   { opacity: 0; transform: scale(0.7) translateY(20px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes splashTaglineIn {
+  0%   { opacity: 0; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes splashFadeOut {
+  0%   { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
+
+/* ============================================================
+   PAGE LAYOUT — full-screen centered card
+   ============================================================ */
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background:
+    radial-gradient(ellipse 80% 60% at 20% 0%, rgba(13, 27, 62, 0.08) 0%, transparent 70%),
+    radial-gradient(ellipse 60% 50% at 80% 100%, rgba(201, 168, 76, 0.07) 0%, transparent 70%),
+    var(--slate-bg);
+
+  /* Hidden until splash is done */
+  opacity: 0;
+  animation: pageReveal 0.6s ease-out 2.9s forwards;
+}
+
+@keyframes pageReveal {
+  0%   { opacity: 0; transform: translateY(10px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* ============================================================
+   LOGIN CARD
+   ============================================================ */
+.login-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--white);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  border: 1px solid rgba(214, 224, 240, 0.6);
+}
+
+/* ---------- Card Header (navy band with logo) ---------- */
+.login-card__header {
+  background: #dbeafe;
+  padding: 36px 32px 28px;
+  text-align: center;
+  position: relative;
+  overflow: hidden;
+}
+
+.login-card__header::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% -20%, rgba(201,168,76,0.18) 0%, transparent 65%);
+  pointer-events: none;
+}
+
+.login-card__logo {
+  width: clamp(90px, 18vw, 130px);
+  height: auto;
+  display: block;
+  margin: 0 auto 16px;
+  /* filter: brightness(0) invert(1); white version on dark bg */
+  /* Fallback if logo is already white/transparent */
+}
+
+/* Remove invert if your logo is already designed for dark backgrounds */
+/* .login-card__logo { filter: none; } */
+
+.login-card__title {
+  font-size: clamp(1rem, 2.5vw, 1.2rem);
+  font-weight: 700;
+  color: black;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+}
+
+.login-card__subtitle {
+  font-size: 0.78rem;
+  color: black;
+  margin-top: 4px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Gold accent rule under header */
+.login-card__header::after {
+  content: '';
+  display: block;
+  width: 48px;
+  height: 3px;
+  background: linear-gradient(90deg, var(--gold), var(--gold-light));
+  border-radius: 2px;
+  margin: 16px auto 0;
+}
+
+/* ---------- Card Body ---------- */
+.login-card__body {
+  padding: 36px 32px 40px;
+}
+
+/* ============================================================
+   OTP TRANSITION LABEL
+   ============================================================ */
+.otp-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 20px;
+  font-size: 0.85rem;
+  color: #1E40AF;
+}
+
+.otp-info svg {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+
+/* ============================================================
+   FORM ELEMENTS
+   ============================================================ */
+.form-group {
+  margin-bottom: 18px;
+  position: relative;
+}
+
+.form-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-bottom: 6px;
+}
+
+.form-input {
+  width: 100%;
+  padding: 13px 16px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-inp);
+  font-family: inherit;
+  font-size: 0.95rem;
+  color: var(--text-main);
+  background: var(--white);
+  transition: border-color var(--transition), box-shadow var(--transition);
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.form-input::placeholder {
+  color: #B0BCCC;
+}
+
+.form-input:focus {
+  border-color: var(--navy);
+  box-shadow: 0 0 0 3px rgba(13, 27, 62, 0.09);
+}
+
+.form-input:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+/* OTP input special styling */
+.form-input--otp {
+  text-align: center;
+  font-size: 1.8rem;
+  font-weight: 700;
+  letter-spacing: 0.45em;
+  padding: 14px 16px;
+  color: var(--navy);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Input with icon wrapper */
+.input-wrapper {
+  position: relative;
+}
+
+.input-icon {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #B0BCCC;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+  transition: color var(--transition);
+}
+
+.input-wrapper:focus-within .input-icon {
+  color: var(--navy);
+}
+
+.input-wrapper .form-input {
+  padding-left: 42px;
+}
+
+/* ============================================================
+   BUTTONS
+   ============================================================ */
+.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 14px 20px;
+  border: none;
+  border-radius: var(--radius-inp);
+  font-family: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background var(--transition), transform var(--transition),
+              box-shadow var(--transition), opacity var(--transition);
+  text-align: center;
+  -webkit-tap-highlight-color: transparent;
+  margin-top: 8px;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn--primary {
+  background: #007bff;
+  color: var(--white);
+  box-shadow: 0 4px 14px rgba(13, 27, 62, 0.25);
+}
+
+.btn--primary:hover {
+  background: linear-gradient(135deg, #1A2E5A 0%, #0D1B3E 100%);
+  box-shadow: 0 6px 20px rgba(13, 27, 62, 0.32);
+  transform: translateY(-1px);
+}
+
+.btn--success {
+  background: linear-gradient(135deg, var(--success) 0%, #258F5E 100%);
+  color: var(--white);
+  box-shadow: 0 4px 14px rgba(45, 158, 107, 0.28);
+}
+
+.btn--success:hover {
+  background: linear-gradient(135deg, var(--success-h) 0%, #1E7A4F 100%);
+  box-shadow: 0 6px 20px rgba(45, 158, 107, 0.35);
+  transform: translateY(-1px);
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Gold accent button (optional use) */
+.btn--gold {
+  background: linear-gradient(135deg, var(--gold) 0%, var(--gold-light) 100%);
+  color: var(--navy);
+  box-shadow: 0 4px 14px rgba(201, 168, 76, 0.3);
+}
+
+.btn--ghost {
+  background: transparent;
+  color: var(--text-muted);
+  border: 1.5px solid var(--border);
+  margin-top: 10px;
+  font-size: 0.85rem;
+}
+
+.btn--ghost:hover {
+  border-color: var(--navy);
+  color: var(--navy);
+  background: rgba(13,27,62,0.03);
+}
+
+/* Loading spinner inside button */
+.btn__spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(255,255,255,0.35);
+  border-top-color: var(--white);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ============================================================
+   DIVIDER
+   ============================================================ */
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* ============================================================
+   FOOTER LINKS
+   ============================================================ */
+.login-card__footer {
+  padding: 16px 32px 24px;
+  text-align: center;
+  border-top: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.login-card__footer a {
+  color: var(--navy);
+  font-weight: 600;
+  text-decoration: none;
+  transition: color var(--transition);
+}
+
+.login-card__footer a:hover {
+  color: var(--gold);
+}
+
+/* ============================================================
+   ERROR / HELPER TEXT
+   ============================================================ */
+.field-error {
+  font-size: 0.78rem;
+  color: var(--error);
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.field-hint {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 5px;
+}
+
+/* ============================================================
+   PAGE BACKGROUND DECORATIONS
+   ============================================================ */
+.page-bg-dot {
+  position: fixed;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.page-bg-dot--1 {
+  width: 400px;
+  height: 400px;
+  background: radial-gradient(circle, rgba(13,27,62,0.06) 0%, transparent 70%);
+  top: -100px;
+  left: -100px;
+}
+
+.page-bg-dot--2 {
+  width: 300px;
+  height: 300px;
+  background: radial-gradient(circle, rgba(201,168,76,0.07) 0%, transparent 70%);
+  bottom: -60px;
+  right: -60px;
+}
+
+/* ============================================================
+   RESPONSIVE BREAKPOINTS
+   ============================================================ */
+
+/* --- Extra Small: phones < 400px --- */
+@media (max-width: 399px) {
+  .login-card__body {
+    padding: 28px 20px 32px;
+  }
+
+  .login-card__header {
+    padding: 28px 20px 22px;
+  }
+
+  .login-card__footer {
+    padding: 14px 20px 20px;
+  }
+
+  .form-input--otp {
+    font-size: 1.4rem;
+    letter-spacing: 0.3em;
+  }
+}
+
+/* --- Small: phones 400–767px --- */
+@media (min-width: 400px) and (max-width: 767px) {
+  .login-page {
+    padding: 20px 16px;
+    align-items: flex-start;
+    padding-top: max(40px, 8vh);
+  }
+
+  .login-card {
+    max-width: 100%;
+  }
+}
+
+/* --- Medium: tablets 768–1023px --- */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .login-page {
+    padding: 40px 32px;
+  }
+
+  .login-card {
+    max-width: 460px;
+  }
+
+  .login-card__body {
+    padding: 40px 36px 44px;
+  }
+
+  .login-card__header {
+    padding: 40px 36px 30px;
+  }
+}
+
+/* --- Large: laptops 1024–1279px --- */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .login-page {
+    padding: 48px;
+  }
+
+  .login-card {
+    max-width: 440px;
+  }
+}
+
+/* --- Extra Large: desktops 1280px+ --- */
+@media (min-width: 1280px) {
+  .login-page {
+    padding: 60px;
+  }
+
+  .login-card {
+    max-width: 460px;
+  }
+
+  .login-card__body {
+    padding: 40px 40px 48px;
+  }
+
+  .login-card__header {
+    padding: 44px 40px 32px;
+  }
+
+  .login-card__footer {
+    padding: 18px 40px 28px;
+  }
+}
+
+/* ============================================================
+   REDUCED MOTION SUPPORT
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  .splash-overlay,
+  .splash-logo,
+  .splash-tagline,
+  .login-page {
+    animation: none !important;
+  }
+
+  .splash-overlay {
+    display: none; /* skip splash entirely for reduced motion */
+  }
+
+  .login-page {
+    opacity: 1;
+  }
+
+  .btn,
+  .form-input {
+    transition: none;
+  }
+}
+
+/* ============================================================
+   DARK MODE (optional — adapts if OS dark mode is on)
+   ============================================================ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --slate-bg:   #0A0F1E;
+    --white:      #141D35;
+    --border:     #1E2D50;
+    --text-main:  #E8EDF8;
+    --text-muted: #8A9BBF;
+  }
+
+  .login-card {
+    border-color: #1E2D50;
+  }
+
+  .otp-info {
+    background: #0D1B3E;
+    border-color: #1E3A6E;
+    color: #93C5FD;
+  }
+
+  .form-input {
+    background: #0F1729;
+    border-color: #1E2D50;
+    color: var(--text-main);
+  }
+
+  .form-input:focus {
+    border-color: var(--gold);
+    box-shadow: 0 0 0 3px rgba(201, 168, 76, 0.12);
+  }
+
+  .login-card__footer {
+    border-color: #1E2D50;
+  }
+
+  .divider::before,
+  .divider::after {
+    background: #1E2D50;
+  }
+}
+
+/* Forgot-password inline link */
+.forgot-link-row {
+  display: flex;
+  justify-content: flex-end;
+  margin: -8px 0 16px;
+}
+
+.btn--link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  color: var(--color-primary, #4f46e5);  /* match your brand colour */
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.btn--link:hover {
+  opacity: 0.75;
+}

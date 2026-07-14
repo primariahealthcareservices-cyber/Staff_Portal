@@ -1,0 +1,32 @@
+staff-management-system/
+├── backend/                  # Flask app
+│   ├── app/
+│   │   ├── __init__.py
+│   │   ├── config.py
+│   │   ├── models.py
+│   │   ├── routes/
+│   │   │   ├── auth.py
+│   │   │   ├── attendance.py
+│   │   │   ├── employees.py
+│   │   │   ├── leaves.py
+│   │   │   └── admin.py
+│   │   ├── services/
+│   │   │   ├── email_service.py
+│   │   │   └── notification.py
+│   │   └── utils.py
+│   ├── instance/
+│   ├── migrations/           # Flask-Migrate
+│   ├── requirements.txt
+│   └── run.py
+├── frontend/                 # React + Vite
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── context/
+│   │   ├── utils/
+│   │   ├── App.jsx
+│   │   └── main.jsx
+│   ├── vite.config.js
+│   └── package.json
+├── .env
+└── README.md

@@ -1,0 +1,1127 @@
+import { useState, useEffect, useContext, useCallback } from "react";
+import { AuthContext } from "../../context/AuthContext";
+import "./ManagerDashboard.css";
+
+const API = "http://localhost:5000/api";
+
+function authHeaders() {
+  const token = localStorage.getItem("token");
+  return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+}
+
+function authHeadersNoContentType() {
+  const token = localStorage.getItem("token");
+  return { Authorization: `Bearer ${token}` };
+}
+
+// ─── Sidebar ──────────────────────────────────────────────────────────────────
+function Sidebar({ active, setActive, unreadCount, onLogout }) {
+  const links = [
+    { key: "dashboard",      label: "Dashboard",        icon: "🏠" },
+    { key: "leaves",         label: "Leave Requests",   icon: "📋" },
+    { key: "attendance",     label: "Team Attendance",  icon: "📅" },
+    { key: "workreports",    label: "Work Reports",     icon: "📊" },
+    { key: "employeedata",   label: "Employee Data",    icon: "🗂️" },
+    { key: "notifications",  label: "Notifications",    icon: "🔔", badge: unreadCount },
+    { key: "register",       label: "Register Employee",icon: "➕" },
+    { key: "profile",        label: "Profile",          icon: "👤" },
+  ];
+
+  return (
+    <div className="md-sidebar">
+      <div className="md-sidebar-brand">
+        <div className="md-sidebar-brand-icon">🏢</div>
+        <div>
+          <div className="md-sidebar-brand-title">Manager Panel</div>
+          <div className="md-sidebar-brand-sub">Staff Management</div>
+        </div>
+      </div>
+
+      <div className="md-sidebar-section">Navigation</div>
+      <nav>
+        {links.map((l) => (
+          <div
+            key={l.key}
+            className={`md-nav-link${active === l.key ? " active" : ""}`}
+            onClick={() => setActive(l.key)}
+          >
+            <span className="nav-icon">{l.icon}</span>
+            <span style={{ flex: 1 }}>{l.label}</span>
+            {l.badge > 0 && <span className="md-badge-dot">{l.badge}</span>}
+          </div>
+        ))}
+      </nav>
+
+      <div className="md-sidebar-footer">
+        <div className="md-logout-btn" onClick={onLogout}>
+          <span className="nav-icon">🚪</span> Logout
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Dashboard Tab ────────────────────────────────────────────────────────────
+function DashboardTab({ user, leaves, allEmployees, allAttendance }) {
+  const pending = leaves.filter((l) => l.status === "pending").length;
+  const today = new Date().toISOString().split("T")[0];
+  const presentToday = allAttendance.filter((a) => a.date === today && a.status === "present").length;
+  const totalEmployees = allEmployees.length;
+  const absentToday = totalEmployees - presentToday;
+
+  // Department breakdown
+  const deptMap = {};
+  allEmployees.forEach((e) => {
+    const dept = e.department || "Unassigned";
+    deptMap[dept] = (deptMap[dept] || 0) + 1;
+  });
+  const depts = Object.entries(deptMap).sort((a, b) => b[1] - a[1]);
+  const maxDept = depts[0]?.[1] || 1;
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">Dashboard Overview</h2>
+          <p className="md-page-subtitle">Welcome back, <strong>{user?.name}</strong> · {new Date().toLocaleDateString("en-IN", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}</p>
+        </div>
+      </div>
+
+      {/* Stat Cards */}
+      <div className="md-stats-grid">
+        <div className="md-stat-card blue">
+          <div className="md-stat-icon blue">👥</div>
+          <div className="md-stat-value">{totalEmployees}</div>
+          <div className="md-stat-label">Total Employees</div>
+        </div>
+        <div className="md-stat-card green">
+          <div className="md-stat-icon green">✅</div>
+          <div className="md-stat-value">{presentToday}</div>
+          <div className="md-stat-label">Present Today</div>
+        </div>
+        <div className="md-stat-card red">
+          <div className="md-stat-icon red">❌</div>
+          <div className="md-stat-value">{absentToday}</div>
+          <div className="md-stat-label">Absent Today</div>
+        </div>
+        <div className="md-stat-card orange">
+          <div className="md-stat-icon orange">⏳</div>
+          <div className="md-stat-value">{pending}</div>
+          <div className="md-stat-label">Pending Leaves</div>
+        </div>
+      </div>
+
+      <div className="md-grid-2">
+        {/* Department Breakdown */}
+        <div className="md-card">
+          <div className="md-card-title">👥 Employees by Department</div>
+          {depts.length === 0 ? (
+            <div className="md-empty"><div className="md-empty-icon">📂</div>No departments found.</div>
+          ) : depts.map(([dept, count]) => (
+            <div className="md-dept-bar" key={dept}>
+              <span className="md-dept-bar-label">{dept}</span>
+              <div className="md-dept-bar-track">
+                <div className="md-dept-bar-fill" style={{ width: `${(count / maxDept) * 100}%` }} />
+              </div>
+              <span className="md-dept-bar-count">{count}</span>
+            </div>
+          ))}
+        </div>
+
+        {/* Pending Leaves */}
+        <div className="md-card">
+          <div className="md-card-title">📋 Pending Leave Requests</div>
+          {leaves.filter((l) => l.status === "pending").length === 0 ? (
+            <div className="md-empty"><div className="md-empty-icon">✅</div>All caught up! No pending requests.</div>
+          ) : (
+            <div className="md-table-wrap">
+              <table className="md-table">
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Type</th>
+                    <th>From</th>
+                    <th>To</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {leaves.filter((l) => l.status === "pending").slice(0, 6).map((l) => (
+                    <tr key={l.id}>
+                      <td style={{ fontWeight: 500 }}>{l.user_name}</td>
+                      <td><span className="md-badge pending">{l.leave_type}</span></td>
+                      <td>{l.from_date}</td>
+                      <td>{l.to_date}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Recent Attendance Summary */}
+      <div className="md-card">
+        <div className="md-card-title">📅 Today's Attendance Summary — {today}</div>
+        {allAttendance.filter((a) => a.date === today).length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">📭</div>No attendance records for today yet.</div>
+        ) : (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr><th>Employee</th><th>Email</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {allAttendance.filter((a) => a.date === today).map((a) => (
+                  <tr key={a.id}>
+                    <td style={{ fontWeight: 500 }}>{a.user_name}</td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
+                    <td><span className={`md-badge ${a.status}`}>{a.status === "present" ? "✓ Present" : "✗ Absent"}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Leave Requests Tab ───────────────────────────────────────────────────────
+function LeavesTab({ leaves, onAction }) {
+  const [filter, setFilter] = useState("all");
+  const filtered = filter === "all" ? leaves : leaves.filter((l) => l.status === filter);
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">Leave Requests</h2>
+          <p className="md-page-subtitle">{leaves.length} total requests</p>
+        </div>
+      </div>
+
+      <div className="md-card">
+        <div className="md-toolbar">
+          <div className="md-filter-group">
+            {["all", "pending", "approved", "rejected"].map((f) => (
+              <button key={f} className={`md-filter-btn${filter === f ? " active" : ""}`} onClick={() => setFilter(f)}>
+                {f.charAt(0).toUpperCase() + f.slice(1)}
+                {" "}({(f === "all" ? leaves : leaves.filter(l => l.status === f)).length})
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">📋</div>No records found.</div>
+        ) : (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr>
+                  <th>Employee</th><th>Type</th><th>From</th><th>To</th>
+                  <th>Reason</th><th>Status</th><th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((l) => (
+                  <tr key={l.id}>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{l.user_name}</div>
+                      <div style={{ fontSize: 12, color: "#64748b" }}>{l.user_email}</div>
+                    </td>
+                    <td>{l.leave_type}</td>
+                    <td>{l.from_date}</td>
+                    <td>{l.to_date}</td>
+                    <td style={{ maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.reason}</td>
+                    <td><span className={`md-badge ${l.status}`}>{l.status}</span></td>
+                    <td>
+                      {l.status === "pending" && (
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button className="md-btn md-btn-success md-btn-sm" onClick={() => onAction(l.id, "approved")}>✓ Approve</button>
+                          <button className="md-btn md-btn-danger md-btn-sm" onClick={() => onAction(l.id, "rejected")}>✕ Reject</button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Monthly Attendance Modal ─────────────────────────────────────────────────
+function MonthlyAttendanceModal({ employee, onClose }) {
+  const [records, setRecords] = useState([]);
+  const [month, setMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  });
+
+  useEffect(() => {
+    fetch(`${API}/attendance/employee/${employee.user_id}?month=${month}`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => setRecords(d.attendance || []));
+  }, [employee.user_id, month]);
+
+  const [year, mon] = month.split("-").map(Number);
+  const daysInMonth = new Date(year, mon, 0).getDate();
+  const firstDay = new Date(year, mon - 1, 1).getDay();
+
+  const dateMap = {};
+  records.forEach((r) => { dateMap[r.date] = r.status; });
+
+  const totalWorkDays = records.length;
+  const presentDays = records.filter((r) => r.status === "present").length;
+  const absentDays = totalWorkDays - presentDays;
+
+  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+  return (
+    <div className="md-modal-overlay" onClick={onClose}>
+      <div className="md-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="md-modal-header">
+          <div>
+            <h3 style={{ margin: 0, color: "#0f172a" }}>📅 Monthly Attendance</h3>
+            <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>{employee.user_name}</p>
+          </div>
+          <button className="md-modal-close" onClick={onClose}>×</button>
+        </div>
+
+        <div style={{ marginBottom: 16 }}>
+          <input
+            type="month"
+            className="md-select"
+            value={month}
+            onChange={(e) => setMonth(e.target.value)}
+          />
+        </div>
+
+        <div className="md-attendance-summary">
+          <div className="md-att-sum-card total">
+            <div className="value">{totalWorkDays}</div>
+            <div className="label">Working Days</div>
+          </div>
+          <div className="md-att-sum-card present">
+            <div className="value">{presentDays}</div>
+            <div className="label">Present</div>
+          </div>
+          <div className="md-att-sum-card absent">
+            <div className="value">{absentDays}</div>
+            <div className="label">Absent</div>
+          </div>
+          <div className="md-att-sum-card total" style={{ background: "#f5f3ff", color: "#6d28d9" }}>
+            <div className="value">{presentDays}/{daysInMonth}</div>
+            <div className="label">Attendance Rate</div>
+          </div>
+        </div>
+
+        <div className="md-calendar-grid">
+          {dayNames.map((d) => <div key={d} className="md-cal-header">{d}</div>)}
+          {Array.from({ length: firstDay }, (_, i) => <div key={`e${i}`} className="md-cal-day empty" />)}
+          {Array.from({ length: daysInMonth }, (_, i) => {
+            const day = i + 1;
+            const dateStr = `${month}-${String(day).padStart(2, "0")}`;
+            const today = new Date().toISOString().split("T")[0];
+            const status = dateMap[dateStr];
+            let cls = "future";
+            if (dateStr <= today) cls = status === "present" ? "present" : status === "absent" ? "absent" : "empty";
+            return (
+              <div key={day} className={`md-cal-day ${cls}`} title={status || ""}>
+                {day}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Attendance Tab ───────────────────────────────────────────────────────────
+function AttendanceTab() {
+  const [records, setRecords] = useState([]);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [dateFilter, setDateFilter] = useState("");
+  const [selectedEmployee, setSelectedEmployee] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    fetch(`${API}/attendance/all`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => { setRecords(d.attendance || []); setLoading(false); });
+  }, []);
+
+  const filtered = records.filter((a) => {
+    const matchSearch = a.user_name?.toLowerCase().includes(search.toLowerCase()) || a.user_email?.toLowerCase().includes(search.toLowerCase());
+    const matchStatus = statusFilter === "all" || a.status === statusFilter;
+    const matchDate = !dateFilter || a.date === dateFilter;
+    return matchSearch && matchStatus && matchDate;
+  });
+
+  // unique employees for "View" - group by user_id
+  const uniqueEmployees = [...new Map(records.map((r) => [r.user_id, r])).values()];
+
+  function handleExport() {
+    const token = localStorage.getItem("token");
+    fetch(`${API}/attendance/export`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.blob())
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "attendance_report.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+  }
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">Team Attendance</h2>
+          <p className="md-page-subtitle">{records.length} total records</p>
+        </div>
+        <button className="md-btn md-btn-export" onClick={handleExport}>
+          ⬇ Export CSV
+        </button>
+      </div>
+
+      {/* Employee Cards with View Button */}
+      <div className="md-card" style={{ marginBottom: 20 }}>
+        <div className="md-card-title">👥 Employees — Click "View" for Monthly Attendance</div>
+        {uniqueEmployees.length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">👥</div>No employees found.</div>
+        ) : (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr><th>Employee</th><th>Email</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                {uniqueEmployees.map((emp) => (
+                  <tr key={emp.user_id}>
+                    <td style={{ fontWeight: 500 }}>{emp.user_name}</td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{emp.user_email}</td>
+                    <td>
+                      <button
+                        className="md-btn md-btn-info md-btn-sm"
+                        onClick={() => setSelectedEmployee(emp)}
+                      >
+                        📅 View Monthly
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* All Records with Filters */}
+      <div className="md-card">
+        <div className="md-card-title">📋 All Attendance Records</div>
+        <div className="md-toolbar">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              className="md-search-input"
+              placeholder="Search employee…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <input
+              type="date"
+              className="md-select"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+            />
+            <select className="md-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All Status</option>
+              <option value="present">Present</option>
+              <option value="absent">Absent</option>
+            </select>
+          </div>
+          <div style={{ fontSize: 13, color: "#64748b" }}>{filtered.length} records</div>
+        </div>
+
+        {loading ? (
+          <div className="md-loading">⏳ Loading attendance data…</div>
+        ) : filtered.length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">📭</div>No records match your filters.</div>
+        ) : (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {filtered.map((a, i) => (
+                  <tr key={a.id}>
+                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
+                    <td style={{ fontWeight: 500 }}>{a.user_name}</td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
+                    <td>{a.date}</td>
+                    <td><span className={`md-badge ${a.status}`}>{a.status === "present" ? "✓ Present" : "✗ Absent"}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {selectedEmployee && (
+        <MonthlyAttendanceModal employee={selectedEmployee} onClose={() => setSelectedEmployee(null)} />
+      )}
+    </div>
+  );
+}
+
+// ─── Work Reports Tab ─────────────────────────────────────────────────────────
+function WorkReportsTab() {
+  const [reports, setReports] = useState([]);
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    const url = filter === "all" ? `${API}/workreports/all` : `${API}/workreports/all?type=${filter}`;
+    fetch(url, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => setReports(d.reports || []))
+      .finally(() => setLoading(false));
+  }, [filter]);
+
+  function handleDownload(id, filename) {
+    const token = localStorage.getItem("token");
+    fetch(`${API}/workreports/download/${id}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.blob())
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url; a.download = filename; a.click();
+        URL.revokeObjectURL(url);
+      });
+  }
+
+  const filtered = reports.filter((r) =>
+    r.user_name?.toLowerCase().includes(search.toLowerCase()) ||
+    r.title?.toLowerCase().includes(search.toLowerCase())
+  );
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">Work Reports</h2>
+          <p className="md-page-subtitle">All submitted employee reports</p>
+        </div>
+      </div>
+
+      <div className="md-grid-3">
+        {[
+          { label: "Total Reports", value: reports.length, color: "blue" },
+          { label: "Weekly Reports", value: reports.filter(r => r.report_type === "weekly").length, color: "green" },
+          { label: "Monthly Reports", value: reports.filter(r => r.report_type === "monthly").length, color: "orange" },
+        ].map((s) => (
+          <div key={s.label} className={`md-stat-card ${s.color}`}>
+            <div className="md-stat-value">{s.value}</div>
+            <div className="md-stat-label">{s.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="md-card">
+        <div className="md-toolbar">
+          <div className="md-filter-group">
+            {["all", "weekly", "monthly"].map((f) => (
+              <button key={f} className={`md-filter-btn${filter === f ? " active" : ""}`} onClick={() => setFilter(f)}>
+                {f.charAt(0).toUpperCase() + f.slice(1)}
+              </button>
+            ))}
+          </div>
+          <input className="md-search-input" placeholder="Search by employee or title…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+
+        {loading ? <div className="md-loading">⏳ Loading reports…</div> : filtered.length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">📄</div>No reports found.</div>
+        ) : (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr><th>#</th><th>Employee</th><th>Type</th><th>Period</th><th>Title</th><th>Submitted</th><th>Download</th></tr>
+              </thead>
+              <tbody>
+                {filtered.map((r, i) => (
+                  <tr key={r.id}>
+                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{r.user_name}</div>
+                      <div style={{ fontSize: 12, color: "#94a3b8" }}>{r.user_email}</div>
+                    </td>
+                    <td>
+                      <span className="md-badge" style={{ background: r.report_type === "weekly" ? "#dbeafe" : "#fef9c3", color: r.report_type === "weekly" ? "#1d4ed8" : "#854d0e" }}>
+                        {r.report_type === "weekly" ? "Weekly" : "Monthly"}
+                      </span>
+                    </td>
+                    <td>{r.period_label}</td>
+                    <td>{r.title}</td>
+                    <td style={{ fontSize: 12, color: "#64748b" }}>{r.submitted_at}</td>
+                    <td>
+                      <button className="md-btn md-btn-info md-btn-sm" onClick={() => handleDownload(r.id, r.pdf_filename)}>
+                        ⬇ Download
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Employee Detail Modal ─────────────────────────────────────────────────────
+function EmployeeDetailModal({ empId, onClose }) {
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    setLoading(true);
+    fetch(`${API}/profile/employee/${empId}`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => { setProfile(d); setLoading(false); })
+      .catch(() => { setMsg("Failed to load employee details."); setLoading(false); });
+  }, [empId]);
+
+  function handleDocView(endpoint) {
+    fetch(`${API}${endpoint}`, { headers: authHeadersNoContentType() })
+      .then((r) => {
+        if (!r.ok) throw new Error("not found");
+        return r.blob();
+      })
+      .then((blob) => {
+        const url = window.URL.createObjectURL(blob);
+        window.open(url, "_blank");
+      })
+      .catch(() => setMsg("Document not available."));
+  }
+
+  const initials = profile?.name
+    ? profile.name.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2)
+    : "U";
+
+  const fields = profile ? [
+    { icon: "✉",  label: "Email",             value: profile.email },
+    { icon: "📞", label: "Mobile Number",      value: profile.phone || "—" },
+    { icon: "🚨", label: "Emergency Number",   value: profile.emergency_number || "—" },
+    { icon: "🩸", label: "Blood Group",        value: profile.blood_group || "—" },
+    { icon: "📍", label: "Location",           value: profile.location || "—" },
+    { icon: "🏢", label: "Department",         value: profile.department || "—" },
+    { icon: "💼", label: "Designation",        value: profile.designation || "—" },
+    { icon: "📋", label: "Role",               value: profile.role },
+    { icon: "📅", label: "Joining Date",       value: profile.joining_date || "—" },
+    { icon: "🆔", label: "Employee ID",        value: profile.employee_id },
+    { icon: "✅", label: "Status",             value: profile.is_active ? "Active" : "Deactivated" },
+  ] : [];
+
+  return (
+    <div className="md-modal-overlay" onClick={onClose}>
+      <div className="md-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
+        <div className="md-modal-header">
+          <div>
+            <h3 style={{ margin: 0, color: "#0f172a" }}>🗂️ Employee Profile</h3>
+            <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>Full employee details</p>
+          </div>
+          <button className="md-modal-close" onClick={onClose}>×</button>
+        </div>
+
+        {loading ? (
+          <div className="md-loading">⏳ Loading employee details…</div>
+        ) : !profile ? (
+          <div className="md-empty"><div className="md-empty-icon">⚠️</div>{msg || "Could not load employee."}</div>
+        ) : (
+          <>
+            <div style={{ display: "flex", alignItems: "center", gap: 18, marginBottom: 20, paddingBottom: 18, borderBottom: "1px solid #f1f5f9" }}>
+              {profile.profile_image ? (
+                <img
+                  src={`data:image/jpeg;base64,${profile.profile_image}`}
+                  alt="avatar"
+                  className="md-profile-avatar"
+                />
+              ) : (
+                <div className="md-profile-avatar-placeholder">{initials}</div>
+              )}
+              <div>
+                <div style={{ fontSize: 19, fontWeight: 700, color: "#0f172a" }}>{profile.name}</div>
+                <div style={{ fontSize: 13, color: "#64748b" }}>{profile.email}</div>
+                <span className={`md-badge ${profile.role}`} style={{ marginTop: 6 }}>{profile.role}</span>
+              </div>
+            </div>
+
+            <div className="md-emp-detail-grid">
+              {fields.map((f) => (
+                <div key={f.label} className="profile-info-card md-emp-detail-item">
+                  <span className="md-emp-detail-icon">{f.icon}</span>
+                  <div>
+                    <div className="md-emp-detail-label">{f.label}</div>
+                    <div className="md-emp-detail-value">{f.value}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="md-card" style={{ marginTop: 16, marginBottom: 0, boxShadow: "none", border: "1px solid #f1f5f9" }}>
+              <div className="md-card-title">🪪 Identity Documents</div>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                <div className="md-doc-row">
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>Aadhar Card</div>
+                    <div style={{ fontSize: 12, color: "#94a3b8" }}>
+                      {profile.aadhar_uploaded ? profile.aadhar_filename : "Not uploaded"}
+                    </div>
+                  </div>
+                  <button
+                    className="md-btn md-btn-info md-btn-sm"
+                    disabled={!profile.aadhar_uploaded}
+                    onClick={() => handleDocView(`/profile/employee/${profile.id}/view-aadhar`)}
+                  >
+                    👁 View
+                  </button>
+                </div>
+                <div className="md-doc-row">
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>PAN Card</div>
+                    <div style={{ fontSize: 12, color: "#94a3b8" }}>
+                      {profile.pan_uploaded ? profile.pan_filename : "Not uploaded"}
+                    </div>
+                  </div>
+                  <button
+                    className="md-btn md-btn-info md-btn-sm"
+                    disabled={!profile.pan_uploaded}
+                    onClick={() => handleDocView(`/profile/employee/${profile.id}/view-pan`)}
+                  >
+                    👁 View
+                  </button>
+                </div>
+              </div>
+              {msg && <p style={{ color: "#991b1b", fontSize: 13, marginTop: 10, marginBottom: 0 }}>{msg}</p>}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Employee Data Tab ─────────────────────────────────────────────────────────
+function EmployeeDataTab({ allEmployees }) {
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [selectedId, setSelectedId] = useState(null);
+
+  const filtered = allEmployees.filter((e) => {
+    const matchSearch =
+      e.name?.toLowerCase().includes(search.toLowerCase()) ||
+      e.email?.toLowerCase().includes(search.toLowerCase()) ||
+      (e.department || "").toLowerCase().includes(search.toLowerCase());
+    const matchRole = roleFilter === "all" || e.role === roleFilter;
+    return matchSearch && matchRole;
+  });
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">Employee Data</h2>
+          <p className="md-page-subtitle">{allEmployees.length} employees · Click "View Profile" for full details</p>
+        </div>
+      </div>
+
+      <div className="md-card">
+        <div className="md-toolbar">
+          <div className="md-filter-group">
+            {["all", "employee", "manager", "admin"].map((r) => (
+              <button key={r} className={`md-filter-btn${roleFilter === r ? " active" : ""}`} onClick={() => setRoleFilter(r)}>
+                {r.charAt(0).toUpperCase() + r.slice(1)}
+              </button>
+            ))}
+          </div>
+          <input
+            className="md-search-input"
+            placeholder="Search name, email, department…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">🗂️</div>No employees found.</div>
+        ) : (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr>
+                  <th>Employee</th><th>Email</th><th>Department</th>
+                  <th>Designation</th><th>Role</th><th>Status</th><th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((e) => (
+                  <tr key={e.id}>
+                    <td style={{ fontWeight: 500 }}>{e.name}</td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{e.email}</td>
+                    <td>{e.department || "—"}</td>
+                    <td>{e.designation || "—"}</td>
+                    <td><span className={`md-badge ${e.role}`}>{e.role}</span></td>
+                    <td><span className={`md-badge ${e.is_active ? "present" : "absent"}`}>{e.is_active ? "Active" : "Inactive"}</span></td>
+                    <td>
+                      <button className="md-btn md-btn-info md-btn-sm" onClick={() => setSelectedId(e.id)}>
+                        👁 View Profile
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {selectedId && (
+        <EmployeeDetailModal empId={selectedId} onClose={() => setSelectedId(null)} />
+      )}
+    </div>
+  );
+}
+
+// ─── Notifications Tab ────────────────────────────────────────────────────────
+function NotificationsTab({ onRead }) {
+  const [notifs, setNotifs] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  function fetchNotifs() {
+    setLoading(true);
+    fetch(`${API}/notifications/my`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => { setNotifs(d.notifications || []); onRead(); setLoading(false); });
+  }
+
+  useEffect(() => { fetchNotifs(); }, []);
+
+  function markRead(id) {
+    fetch(`${API}/notifications/read/${id}`, { method: "PUT", headers: authHeaders() })
+      .then(() => setNotifs((prev) => prev.map((n) => n.id === id ? { ...n, is_read: true } : n)));
+  }
+
+  function markAllRead() {
+    fetch(`${API}/notifications/read-all`, { method: "PUT", headers: authHeaders() })
+      .then(() => { setNotifs((prev) => prev.map((n) => ({ ...n, is_read: true }))); onRead(); });
+  }
+
+  const unread = notifs.filter((n) => !n.is_read).length;
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">Notifications</h2>
+          <p className="md-page-subtitle">{unread} unread</p>
+        </div>
+        {unread > 0 && (
+          <button className="md-btn md-btn-secondary" onClick={markAllRead}>✓ Mark All as Read</button>
+        )}
+      </div>
+
+      <div className="md-card">
+        {loading ? <div className="md-loading">⏳ Loading notifications…</div> :
+         notifs.length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">🔔</div>No notifications.</div>
+        ) : notifs.map((n) => (
+          <div key={n.id} className={`md-notif-item ${n.is_read ? "read" : "unread"}`}>
+            {!n.is_read && <div className="md-notif-dot" />}
+            <p style={{ margin: 0, flex: 1, color: n.is_read ? "#555" : "#1a1a1a", fontSize: 14 }}>{n.message}</p>
+            {!n.is_read && (
+              <button className="md-btn md-btn-secondary md-btn-sm" onClick={() => markRead(n.id)}>
+                Mark Read
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Register Employee Tab ────────────────────────────────────────────────────
+function RegisterEmployeeTab() {
+  const [form, setForm] = useState({
+    name: "", email: "", password: "", phone: "", location: "",
+    designation: "", department: "", role: "employee",
+  });
+  const [profileImage, setProfileImage] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [msg, setMsg] = useState({ text: "", ok: true });
+  const [loading, setLoading] = useState(false);
+
+  function handleImageChange(e) {
+    const file = e.target.files[0];
+    if (file) {
+      setProfileImage(file);
+      const reader = new FileReader();
+      reader.onloadend = () => setImagePreview(reader.result);
+      reader.readAsDataURL(file);
+    }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setLoading(true);
+    setMsg({ text: "", ok: true });
+
+    const formData = new FormData();
+    Object.entries(form).forEach(([k, v]) => formData.append(k, v));
+    if (profileImage) formData.append("profile_image", profileImage);
+
+    const token = localStorage.getItem("token");
+    try {
+      const res = await fetch(`${API}/auth/register-employee`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to register");
+      setMsg({ text: "✓ Employee registered successfully!", ok: true });
+      setForm({ name: "", email: "", password: "", phone: "", location: "", designation: "", department: "", role: "employee" });
+      setProfileImage(null);
+      setImagePreview(null);
+    } catch (err) {
+      setMsg({ text: err.message, ok: false });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">Register Employee</h2>
+          <p className="md-page-subtitle">Add a new employee to the system</p>
+        </div>
+      </div>
+
+      <div className="md-card" style={{ maxWidth: 760 }}>
+        {msg.text && (
+          <div className={`md-alert ${msg.ok ? "md-alert-success" : "md-alert-error"}`}>{msg.text}</div>
+        )}
+
+        <form onSubmit={handleSubmit}>
+          {/* Profile Image */}
+          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24 }}>
+            {imagePreview ? (
+              <img src={imagePreview} alt="Preview" className="md-profile-avatar" style={{ width: 80, height: 80 }} />
+            ) : (
+              <div className="md-profile-avatar-placeholder">📷</div>
+            )}
+            <div>
+              <label className="md-label" style={{ marginBottom: 6, display: "block" }}>Profile Photo</label>
+              <input type="file" accept="image/*" onChange={handleImageChange} style={{ fontSize: 13, color: "#64748b" }} />
+              <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 4 }}>JPG, PNG · Max 5MB</div>
+            </div>
+          </div>
+
+          <div className="md-form-grid">
+            <div className="md-form-group">
+              <label className="md-label">Full Name *</label>
+              <input className="md-input" required placeholder="e.g. Rahul Sharma" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </div>
+            <div className="md-form-group">
+              <label className="md-label">Email Address *</label>
+              <input className="md-input" type="email" required placeholder="rahul@company.com" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+            </div>
+            <div className="md-form-group">
+              <label className="md-label">Password *</label>
+              <input className="md-input" type="password" required placeholder="Min. 6 characters" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            </div>
+            <div className="md-form-group">
+              <label className="md-label">Phone Number</label>
+              <input className="md-input" placeholder="+91 9876543210" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+            </div>
+            <div className="md-form-group">
+              <label className="md-label">Location</label>
+              <input className="md-input" placeholder="e.g. Hyderabad" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
+            </div>
+            <div className="md-form-group">
+              <label className="md-label">Role</label>
+              <select className="md-input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+                <option value="employee">Employee</option>
+                <option value="manager">Manager</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <div className="md-form-group">
+              <label className="md-label">Designation</label>
+              <input className="md-input" placeholder="e.g. Software Engineer" value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} />
+            </div>
+            <div className="md-form-group">
+              <label className="md-label">Department</label>
+              <input className="md-input" placeholder="e.g. Engineering" value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} />
+            </div>
+          </div>
+
+          <div style={{ marginTop: 24, display: "flex", gap: 12 }}>
+            <button type="submit" className="md-btn md-btn-primary" disabled={loading}>
+              {loading ? "⏳ Registering…" : "➕ Register Employee"}
+            </button>
+            <button type="button" className="md-btn md-btn-secondary" onClick={() => {
+              setForm({ name: "", email: "", password: "", phone: "", location: "", designation: "", department: "", role: "employee" });
+              setImagePreview(null); setProfileImage(null); setMsg({ text: "", ok: true });
+            }}>
+              Clear
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ─── Profile Tab ─────────────────────────────────────────────────────────────
+function ProfileTab() {
+  const [profile, setProfile] = useState(null);
+  const [form, setForm] = useState({});
+  const [editing, setEditing] = useState(false);
+  const [msg, setMsg] = useState({ text: "", ok: true });
+
+  useEffect(() => {
+    fetch(`${API}/profile/me`, { headers: authHeaders() }).then((r) => r.json())
+      .then((d) => { setProfile(d); setForm({ name: d.name, phone: d.phone || "", location: d.location || "" }); });
+  }, []);
+
+  function handleSave() {
+    fetch(`${API}/profile/update`, { method: "PUT", headers: authHeaders(), body: JSON.stringify(form) })
+      .then((r) => r.json()).then((d) => {
+        if (d.error) setMsg({ text: d.error, ok: false });
+        else { setMsg({ text: "Profile updated!", ok: true }); setEditing(false); setProfile({ ...profile, ...form }); }
+      });
+  }
+
+  if (!profile) return <div className="md-loading">⏳ Loading profile…</div>;
+
+  const initials = profile.name?.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">My Profile</h2>
+          <p className="md-page-subtitle">Manage your personal information</p>
+        </div>
+      </div>
+
+      <div className="md-card" style={{ maxWidth: 700 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9" }}>
+          <div className="md-profile-avatar-placeholder">{initials}</div>
+          <div>
+            <div style={{ fontSize: 20, fontWeight: 700, color: "#0f172a" }}>{profile.name}</div>
+            <div style={{ fontSize: 13, color: "#64748b" }}>{profile.email}</div>
+            <span className={`md-badge ${profile.role}`} style={{ marginTop: 6 }}>{profile.role}</span>
+          </div>
+          {!editing && (
+            <button className="md-btn md-btn-secondary" style={{ marginLeft: "auto" }} onClick={() => setEditing(true)}>✏️ Edit</button>
+          )}
+        </div>
+
+        {msg.text && <div className={`md-alert ${msg.ok ? "md-alert-success" : "md-alert-error"}`}>{msg.text}</div>}
+
+        <div className="md-form-grid">
+          {["name", "phone", "location"].map((field) => (
+            <div key={field} className="md-form-group">
+              <label className="md-label">{field.charAt(0).toUpperCase() + field.slice(1)}</label>
+              {editing ? (
+                <input className="md-input" value={form[field]} onChange={(e) => setForm({ ...form, [field]: e.target.value })} />
+              ) : (
+                <div style={{ padding: "8px 0", fontSize: 15, color: "#1e293b", fontWeight: 500, borderBottom: "1px solid #f1f5f9" }}>{profile[field] || "—"}</div>
+              )}
+            </div>
+          ))}
+          <div className="md-form-group">
+            <label className="md-label">Email</label>
+            <div style={{ padding: "8px 0", fontSize: 15, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>{profile.email}</div>
+          </div>
+        </div>
+
+        {editing && (
+          <div style={{ marginTop: 20, display: "flex", gap: 10 }}>
+            <button className="md-btn md-btn-primary" onClick={handleSave}>Save Changes</button>
+            <button className="md-btn md-btn-secondary" onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+const ManagerDashboard = () => {
+  const { user, logout } = useContext(AuthContext);
+  const [active, setActive] = useState("dashboard");
+  const [leaves, setLeaves] = useState([]);
+  const [allEmployees, setAllEmployees] = useState([]);
+  const [allAttendance, setAllAttendance] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const fetchAll = useCallback(() => {
+    fetch(`${API}/leave/all`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) => setLeaves(d.leaves || []));
+    fetch(`${API}/notifications/my`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) =>
+        setUnreadCount((d.notifications || []).filter((n) => !n.is_read).length)
+      );
+    fetch(`${API}/attendance/all`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) => setAllAttendance(d.attendance || []));
+    fetch(`${API}/auth/employees`, { headers: authHeaders() })
+      .then((r) => r.json()).then((d) => setAllEmployees(d.employees || []));
+  }, []);
+
+  useEffect(() => { fetchAll(); }, [active]);
+
+  function handleLeaveAction(id, status) {
+    fetch(`${API}/leave/update/${id}`, { method: "PUT", headers: authHeaders(), body: JSON.stringify({ status }) })
+      .then(() => fetchAll());
+  }
+
+  return (
+    <div className="md-layout">
+      <Sidebar active={active} setActive={setActive} unreadCount={unreadCount} onLogout={logout} />
+      <main className="md-main">
+        {active === "dashboard"    && <DashboardTab user={user} leaves={leaves} allEmployees={allEmployees} allAttendance={allAttendance} />}
+        {active === "leaves"       && <LeavesTab leaves={leaves} onAction={handleLeaveAction} />}
+        {active === "attendance"   && <AttendanceTab />}
+        {active === "workreports"  && <WorkReportsTab />}
+        {active === "employeedata" && <EmployeeDataTab allEmployees={allEmployees} />}
+        {active === "notifications" && <NotificationsTab onRead={fetchAll} />}
+        {active === "register"     && <RegisterEmployeeTab />}
+        {active === "profile"      && <ProfileTab />}
+      </main>
+    </div>
+  );
+};
+
+export default ManagerDashboard;
