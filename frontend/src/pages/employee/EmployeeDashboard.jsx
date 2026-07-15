@@ -2,9 +2,11 @@ import { useState, useEffect, useContext, useRef } from "react";
 import { AuthContext } from "../../context/AuthContext";
 import MyAttendance from "./MyAttendance";
 import WorkReport from "./WorkReport";
+import EmployeeRules from "./EmployeeRules";  
 import "./EmployeeDashboard.css";
 
 const API = "http://localhost:5000/api";
+const LOGO_SRC = "/primaria.png";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 function authHeaders() {
@@ -72,12 +74,13 @@ const STATUS_STYLE = {
 };
 
 // ─── Sidebar ────────────────────────────────────────────────────────────────
-function Sidebar({ active, setActive, unreadCount, onLogout }) {
+function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
   const links = [
     { key: "dashboard",     label: "Dashboard",      icon: "🏠" },
     { key: "attendance",    label: "My Attendance",  icon: "📅" },
     { key: "leave",         label: "Leave Request",  icon: "📝" },
     { key: "workreports",   label: "Work Reports",   icon: "📊" },
+    { key: "employeerules",   label: "Terms & Conditions",   icon: "📄" },
     { key: "profile",       label: "Profile",        icon: "👤" },
     {
       key: "notifications",
@@ -86,23 +89,35 @@ function Sidebar({ active, setActive, unreadCount, onLogout }) {
     },
   ];
 
+  function handleNavClick(key) {
+    setActive(key);
+    onClose();
+  }
+
   return (
-    <div className="sidebar">
-      <div className="sidebar-title">Staff Portal</div>
+    <div className={`sidebar${open ? " sidebar--open" : ""}`}>
+      <div className="sidebar-brand">
+        <img src={LOGO_SRC} alt="Primaria logo" className="sidebar-logo" />
+        <div className="sidebar-brand-text">
+          <span className="sidebar-title">Primaria</span>
+          <span className="sidebar-subtitle">Staff Portal</span>
+        </div>
+        <button className="sidebar-close-btn" onClick={onClose} aria-label="Close menu">✕</button>
+      </div>
       <nav>
         {links.map((l) => (
           <div
             key={l.key}
             className={`nav-link${active === l.key ? " nav-link--active" : ""}`}
-            onClick={() => setActive(l.key)}
+            onClick={() => handleNavClick(l.key)}
           >
-            <span>{l.icon}</span>
+            <span className="nav-icon">{l.icon}</span>
             {l.label}
           </div>
         ))}
       </nav>
       <div className="nav-link nav-link--logout" onClick={onLogout}>
-        <span>🚪</span>Logout
+        <span className="nav-icon">🚪</span>Logout
       </div>
     </div>
   );
@@ -243,11 +258,11 @@ function DashboardTab({ user }) {
             {clock.getHours() < 12 ? "Good morning" : clock.getHours() < 17 ? "Good afternoon" : "Good evening"},{" "}
             {user?.name?.split(" ")[0]} 👋
           </h2>
-          <p style={{ margin: 0, color: "#888" }}>
+          <p style={{ margin: 0, color: "#667085" }}>
             {clock.toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
           </p>
         </div>
-        <div style={{ fontSize: 24, fontWeight: 700, color: "#2c3e50", fontVariantNumeric: "tabular-nums" }}>
+        <div style={{ fontSize: 22, fontWeight: 700, color: "#172033", fontVariantNumeric: "tabular-nums" }}>
           {clock.toLocaleTimeString()}
         </div>
       </div>
@@ -276,7 +291,7 @@ function DashboardTab({ user }) {
             {!record && <p style={{ color: "#888", marginTop: 6, marginBottom: 0 }}>You haven't checked in yet today.</p>}
           </div>
 
-          <div style={{ display: "flex", gap: 10 }}>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
             <button
               className="btn-primary"
               onClick={handleCheckIn}
@@ -296,7 +311,7 @@ function DashboardTab({ user }) {
           </div>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 16, marginTop: 20 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 16, marginTop: 20 }}>
           <div style={{ padding: 14, background: "#fff", borderRadius: 8, border: "1px solid #eee" }}>
             <div style={{ fontSize: 12, color: "#888", marginBottom: 4 }}>CHECK-IN</div>
             <div style={{ fontWeight: 700, fontSize: 18 }}>{formatTime12(record?.login_time)}</div>
@@ -311,7 +326,7 @@ function DashboardTab({ user }) {
             <div style={{ fontSize: 12, color: "#888", marginBottom: 4 }}>
               {checkedIn && !checkedOut ? "HOURS SO FAR (LIVE)" : "WORKING HOURS"}
             </div>
-            <div style={{ fontWeight: 700, fontSize: 18, color: "#3498db" }}>{formatHoursMinutes(liveHours)}</div>
+            <div style={{ fontWeight: 700, fontSize: 18, color: "#3454d1" }}>{formatHoursMinutes(liveHours)}</div>
           </div>
         </div>
 
@@ -319,69 +334,71 @@ function DashboardTab({ user }) {
       </div>
 
       {/* ── Month stats ────────────────────────────────────────── */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16, marginTop: 20 }}>
-        <div className="card" style={{ textAlign: "center" }}>
-          <div style={{ fontSize: 26, fontWeight: 700, color: "#2ecc71" }}>{presentDays}</div>
-          <div style={{ marginTop: 6, color: "#555" }}>Present Days</div>
+      <div className="stat-grid" style={{ marginTop: 4 }}>
+        <div className="stat-card">
+          <div className="stat-num stat-num--green">{presentDays}</div>
+          <div className="stat-label">Present Days</div>
         </div>
-        <div className="card" style={{ textAlign: "center" }}>
-          <div style={{ fontSize: 26, fontWeight: 700, color: "#e67e22" }}>{lateDays}</div>
-          <div style={{ marginTop: 6, color: "#555" }}>Late Days</div>
+        <div className="stat-card">
+          <div className="stat-num" style={{ color: "#d97706" }}>{lateDays}</div>
+          <div className="stat-label">Late Days</div>
         </div>
-        <div className="card" style={{ textAlign: "center" }}>
-          <div style={{ fontSize: 26, fontWeight: 700, color: "#3498db" }}>{formatHoursMinutes(totalHoursMonth)}</div>
-          <div style={{ marginTop: 6, color: "#555" }}>Hours This Month</div>
+        <div className="stat-card">
+          <div className="stat-num stat-num--blue">{formatHoursMinutes(totalHoursMonth)}</div>
+          <div className="stat-label">Hours This Month</div>
         </div>
-        <div className="card" style={{ textAlign: "center" }}>
-          <div style={{ fontSize: 26, fontWeight: 700, color: "#9b59b6", textTransform: "capitalize" }}>{user?.role}</div>
-          <div style={{ marginTop: 6, color: "#555" }}>Role</div>
+        <div className="stat-card">
+          <div className="stat-num stat-num--purple" style={{ textTransform: "capitalize" }}>{user?.role}</div>
+          <div className="stat-label">Role</div>
         </div>
       </div>
 
       {/* ── Recent attendance ──────────────────────────────────── */}
-      <div className="card" style={{ marginTop: 20 }}>
+      <div className="card">
         <h3 style={{ marginTop: 0 }}>Recent Attendance</h3>
         {last5.length === 0 ? (
           <p style={{ color: "#888" }}>No attendance records yet.</p>
         ) : (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th className="data-th">Date</th>
-                <th className="data-th">Status</th>
-                <th className="data-th">Check-In</th>
-                <th className="data-th">Check-Out</th>
-                <th className="data-th">Hours</th>
-                <th className="data-th">Location</th>
-              </tr>
-            </thead>
-            <tbody>
-              {last5.map((r, i) => (
-                <tr key={r.id} style={{ background: i % 2 === 0 ? "#fafafa" : "#fff" }}>
-                  <td className="data-td">
-                    {new Date(r.date).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" })}
-                  </td>
-                  <td className="data-td">
-                    <span
-                      className="badge"
-                      style={{
-                        background: STATUS_STYLE[r.status]?.bg || "#f0f0f0",
-                        color: STATUS_STYLE[r.status]?.color || "#555",
-                      }}
-                    >
-                      {STATUS_STYLE[r.status]?.label || r.status}
-                    </span>
-                  </td>
-                  <td className="data-td">{formatTime12(r.login_time)}</td>
-                  <td className="data-td">{formatTime12(r.logout_time)}</td>
-                  <td className="data-td">{formatHoursMinutes(r.working_hours)}</td>
-                  <td className="data-td" style={{ maxWidth: 220, fontSize: 12, color: "#666" }}>
-                    {shortAddress(r.login_address)}
-                  </td>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th className="data-th">Date</th>
+                  <th className="data-th">Status</th>
+                  <th className="data-th">Check-In</th>
+                  <th className="data-th">Check-Out</th>
+                  <th className="data-th">Hours</th>
+                  <th className="data-th">Location</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {last5.map((r, i) => (
+                  <tr key={r.id} style={{ background: i % 2 === 0 ? "#fafafa" : "#fff" }}>
+                    <td className="data-td">
+                      {new Date(r.date).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" })}
+                    </td>
+                    <td className="data-td">
+                      <span
+                        className="badge"
+                        style={{
+                          background: STATUS_STYLE[r.status]?.bg || "#f0f0f0",
+                          color: STATUS_STYLE[r.status]?.color || "#555",
+                        }}
+                      >
+                        {STATUS_STYLE[r.status]?.label || r.status}
+                      </span>
+                    </td>
+                    <td className="data-td">{formatTime12(r.login_time)}</td>
+                    <td className="data-td">{formatTime12(r.logout_time)}</td>
+                    <td className="data-td">{formatHoursMinutes(r.working_hours)}</td>
+                    <td className="data-td" style={{ maxWidth: 220, fontSize: 12, color: "#666" }}>
+                      {shortAddress(r.login_address)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
@@ -489,38 +506,40 @@ function LeaveTab() {
         {leaves.length === 0 ? (
           <p style={{ color: "#888" }}>No leave requests yet.</p>
         ) : (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th className="data-th">Type</th>
-                <th className="data-th">From</th>
-                <th className="data-th">To</th>
-                <th className="data-th">Reason</th>
-                <th className="data-th">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {leaves.map((l, i) => (
-                <tr key={l.id} style={{ background: i % 2 === 0 ? "#fafafa" : "#fff" }}>
-                  <td className="data-td">{l.leave_type}</td>
-                  <td className="data-td">{l.from_date}</td>
-                  <td className="data-td">{l.to_date}</td>
-                  <td className="data-td">{l.reason}</td>
-                  <td className="data-td">
-                    <span
-                      className="badge"
-                      style={{
-                        background: statusColor[l.status] + "22",
-                        color: statusColor[l.status],
-                      }}
-                    >
-                      {l.status}
-                    </span>
-                  </td>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th className="data-th">Type</th>
+                  <th className="data-th">From</th>
+                  <th className="data-th">To</th>
+                  <th className="data-th">Reason</th>
+                  <th className="data-th">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {leaves.map((l, i) => (
+                  <tr key={l.id} style={{ background: i % 2 === 0 ? "#fafafa" : "#fff" }}>
+                    <td className="data-td" style={{ textTransform: "capitalize" }}>{l.leave_type}</td>
+                    <td className="data-td">{l.from_date}</td>
+                    <td className="data-td">{l.to_date}</td>
+                    <td className="data-td">{l.reason}</td>
+                    <td className="data-td">
+                      <span
+                        className="badge"
+                        style={{
+                          background: statusColor[l.status] + "22",
+                          color: statusColor[l.status],
+                        }}
+                      >
+                        {l.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
@@ -541,6 +560,8 @@ function DocumentUploadRow({ label, filename, uploaded, uploading, onUpload, onV
         border: "1px solid #eee",
         borderRadius: 6,
         marginBottom: 10,
+        flexWrap: "wrap",
+        gap: 10,
       }}
     >
       <div>
@@ -549,7 +570,7 @@ function DocumentUploadRow({ label, filename, uploaded, uploading, onUpload, onV
           {uploaded ? `Uploaded: ${filename}` : "Not uploaded yet"}
         </div>
       </div>
-      <div style={{ display: "flex", gap: 8 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {uploaded && (
           <button className="btn-secondary" onClick={onView}>
             👁 View
@@ -908,7 +929,7 @@ function ProfileTab() {
             <p style={{ color: msg.ok ? "#2e7d32" : "#e74c3c", marginTop: 12 }}>{msg.text}</p>
           )}
 
-          <div style={{ marginTop: 16, display: "flex", gap: 10 }}>
+          <div style={{ marginTop: 16, display: "flex", gap: 10, flexWrap: "wrap" }}>
             <button className="btn-primary" onClick={handleSave}>Save Changes</button>
             <button
               className="btn-secondary"
@@ -955,7 +976,7 @@ function NotificationsTab({ onRead }) {
     <div>
       <h2 className="page-title">Notifications</h2>
       <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
           <span style={{ color: "#555" }}>
             {unread.length} unread notification{unread.length !== 1 ? "s" : ""}
           </span>
@@ -981,6 +1002,8 @@ function NotificationsTab({ onRead }) {
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                flexWrap: "wrap",
+                gap: 10,
               }}
             >
               <p style={{ margin: 0, color: n.is_read ? "#555" : "#1a1a1a", flex: 1 }}>
@@ -1008,6 +1031,7 @@ const EmployeeDashboard = () => {
   const { user, logout } = useContext(AuthContext);
   const [active, setActive] = useState("dashboard");
   const [unreadCount, setUnreadCount] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   function fetchUnread() {
     fetch(`${API}/notifications/my`, { headers: authHeaders() })
@@ -1019,19 +1043,55 @@ const EmployeeDashboard = () => {
 
   useEffect(() => { fetchUnread(); }, [active]);
 
+  // Close the mobile drawer automatically if the viewport grows back to desktop
+  useEffect(() => {
+    function handleResize() {
+      if (window.innerWidth > 768) setSidebarOpen(false);
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const activeLabel =
+    { dashboard: "Dashboard", attendance: "My Attendance", leave: "Leave Request",employeerules: "Terms & Conditions",
+      workreports: "Work Reports", profile: "Profile", notifications: "Notifications" }[active] || "";
+
   return (
     <div className="dashboard-layout">
+      {/* Mobile-only top bar with logo + hamburger toggle */}
+      <div className="mobile-topbar">
+        <img src={LOGO_SRC} alt="Primaria logo" className="mobile-topbar-logo" />
+        <span className="mobile-topbar-title">{activeLabel}</span>
+        <button
+          className="mobile-menu-btn"
+          onClick={() => setSidebarOpen(true)}
+          aria-label="Open menu"
+        >
+          ☰
+        </button>
+      </div>
+
+      {/* Backdrop shown behind the drawer on mobile */}
+      <div
+        className={`sidebar-overlay${sidebarOpen ? " sidebar-overlay--visible" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+
       <Sidebar
         active={active}
         setActive={setActive}
         unreadCount={unreadCount}
         onLogout={logout}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
       />
+
       <main className="main-content">
         {active === "dashboard"     && <DashboardTab user={user} />}
         {active === "attendance"    && <MyAttendance />}
         {active === "leave"         && <LeaveTab />}
         {active === "workreports"   && <WorkReport />}
+        {active === "employeerules" && <EmployeeRules />}
         {active === "profile"       && <ProfileTab />}
         {active === "notifications" && <NotificationsTab onRead={fetchUnread} />}
       </main>

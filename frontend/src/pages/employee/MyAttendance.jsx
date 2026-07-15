@@ -37,22 +37,22 @@ const MONTH_NAMES = [
 const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 const RECORDS_PER_PAGE = 10;
 
-// Visual treatment per day "type". Kept as inline styles (merged onto the
-// existing cal-day / status-badge classes) so colors are guaranteed correct
-// even if the stylesheet doesn't yet define variants for "late"/"sunday".
+// Visual treatment per day "type", derived from the design tokens in
+// EmployeeDashboard.css. Kept as inline styles (merged onto the existing
+// cal-day class) so colors stay correct even if variants shift later.
 const DAY_STYLE = {
   future:  { background: "#f8fafc", color: "#cbd5e1" },
-  present: { background: "#dcfce7", color: "#16a34a", fontWeight: 700 },
-  late:    { background: "#dcfce7", color: "#059669", fontWeight: 700 },
-  sunday:  { background: "#ffffff", color: "#94a3b8", border: "1px solid #eef1f5" },
-  today:   { background: "#eff6ff", color: "#2563eb", fontWeight: 700, border: "2px solid #2563eb" },
-  absent:  { background: "#fee2e2", color: "#dc2626", fontWeight: 600 },
+  present: { background: "#e3f7f4", color: "#0d9488", fontWeight: 700 },
+  late:    { background: "#fef3e2", color: "#b45309", fontWeight: 700 },
+  sunday:  { background: "#ffffff", color: "#98a2b3", border: "1px solid #eef1f6" },
+  today:   { background: "#eaefff", color: "#3454d1", fontWeight: 700, border: "2px solid #3454d1" },
+  absent:  { background: "#fde8ec", color: "#e11d48", fontWeight: 600 },
 };
 
 const BADGE_STYLE = {
-  present: { background: "#dcfce7", color: "#16a34a" },
-  late:    { background: "#dcfce7", color: "#059669" },
-  absent:  { background: "#fee2e2", color: "#dc2626" },
+  present: { background: "#e3f7f4", color: "#0d9488" },
+  late:    { background: "#fef3e2", color: "#b45309" },
+  absent:  { background: "#fde8ec", color: "#e11d48" },
 };
 
 /**
@@ -137,13 +137,14 @@ function AttendanceCalendar({ records, calYear, calMonth, setCalYear, setCalMont
       <div className="cal-header">
         <span className="cal-title">Attendance Calendar</span>
         <div className="cal-nav">
-          <button className="cal-nav-btn" onClick={prevMonth}>&#8249;</button>
+          <button className="cal-nav-btn" onClick={prevMonth} aria-label="Previous month">&#8249;</button>
           <span className="cal-month-label">{MONTH_NAMES[calMonth]} {calYear}</span>
           <button
             className="cal-nav-btn"
             onClick={nextMonth}
             disabled={isCurrentMonth}
             style={{ opacity: isCurrentMonth ? 0.3 : 1 }}
+            aria-label="Next month"
           >
             &#8250;
           </button>
@@ -183,32 +184,32 @@ function AttendanceCalendar({ records, calYear, calMonth, setCalYear, setCalMont
 
       {/* Legend */}
       <div className="cal-legend">
-        <span className="legend-item"><span className="legend-dot" style={{ background: "#16a34a" }} /> Present</span>
-        <span className="legend-item"><span className="legend-dot" style={{ background: "#059669" }} /> Late</span>
-        <span className="legend-item"><span className="legend-dot" style={{ background: "#dc2626" }} /> Absent</span>
+        <span className="legend-item"><span className="legend-dot" style={{ background: "#0d9488" }} /> Present</span>
+        <span className="legend-item"><span className="legend-dot" style={{ background: "#b45309" }} /> Late</span>
+        <span className="legend-item"><span className="legend-dot" style={{ background: "#e11d48" }} /> Absent</span>
         <span className="legend-item"><span className="legend-dot" style={{ background: "#ffffff", border: "1px solid #cbd5e1" }} /> Sunday</span>
-        <span className="legend-item"><span className="legend-dot" style={{ background: "#2563eb" }} /> Today</span>
+        <span className="legend-item"><span className="legend-dot" style={{ background: "#3454d1" }} /> Today</span>
       </div>
 
       {/* Month summary */}
       <div className="cal-summary">
         <div className="cal-summary-item">
-          <span className="cal-summary-num" style={{ color: "#16a34a" }}>{monthStats.present}</span>
+          <span className="cal-summary-num" style={{ color: "#0d9488" }}>{monthStats.present}</span>
           <span className="cal-summary-label">Present</span>
         </div>
         <div className="cal-summary-divider" />
         <div className="cal-summary-item">
-          <span className="cal-summary-num" style={{ color: "#059669" }}>{monthStats.late}</span>
+          <span className="cal-summary-num" style={{ color: "#b45309" }}>{monthStats.late}</span>
           <span className="cal-summary-label">Late</span>
         </div>
         <div className="cal-summary-divider" />
         <div className="cal-summary-item">
-          <span className="cal-summary-num" style={{ color: "#dc2626" }}>{monthStats.absent}</span>
+          <span className="cal-summary-num" style={{ color: "#e11d48" }}>{monthStats.absent}</span>
           <span className="cal-summary-label">Absent</span>
         </div>
         <div className="cal-summary-divider" />
         <div className="cal-summary-item">
-          <span className="cal-summary-num" style={{ color: "#64748b" }}>{monthStats.totalDays}</span>
+          <span className="cal-summary-num" style={{ color: "#667085" }}>{monthStats.totalDays}</span>
           <span className="cal-summary-label">Working Days</span>
         </div>
       </div>
@@ -281,37 +282,39 @@ function AttendanceHistory({ records }) {
         <p className="hist-empty">No records found for this period.</p>
       ) : (
         <>
-          <table className="hist-table">
-            <thead>
-              <tr>
-                <th className="hist-th">#</th>
-                <th className="hist-th">Date</th>
-                <th className="hist-th">Day</th>
-                <th className="hist-th">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {slice.map((r, i) => {
-                const rowNum = (safePage - 1) * RECORDS_PER_PAGE + i + 1;
-                const dayName = new Date(r.date).toLocaleDateString("en-US", { weekday: "long" });
-                return (
-                  <tr key={r.id} className={i % 2 === 0 ? "hist-row hist-row--even" : "hist-row"}>
-                    <td className="hist-td">{rowNum}</td>
-                    <td className="hist-td">{r.date}</td>
-                    <td className="hist-td">{dayName}</td>
-                    <td className="hist-td">
-                      <span
-                        className={`status-badge status-badge--${r.status}`}
-                        style={BADGE_STYLE[r.status]}
-                      >
-                        {statusLabel(r.status)}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="hist-table">
+              <thead>
+                <tr>
+                  <th className="hist-th">#</th>
+                  <th className="hist-th">Date</th>
+                  <th className="hist-th">Day</th>
+                  <th className="hist-th">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {slice.map((r, i) => {
+                  const rowNum = (safePage - 1) * RECORDS_PER_PAGE + i + 1;
+                  const dayName = new Date(r.date).toLocaleDateString("en-US", { weekday: "long" });
+                  return (
+                    <tr key={r.id} className={i % 2 === 0 ? "hist-row hist-row--even" : "hist-row"}>
+                      <td className="hist-td">{rowNum}</td>
+                      <td className="hist-td">{r.date}</td>
+                      <td className="hist-td">{dayName}</td>
+                      <td className="hist-td">
+                        <span
+                          className={`status-badge status-badge--${r.status}`}
+                          style={BADGE_STYLE[r.status]}
+                        >
+                          {statusLabel(r.status)}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
 
           {/* Pagination */}
           <div className="pagination">
@@ -408,12 +411,12 @@ export default function MyAttendance() {
   return (
     <div className="attendance-page">
       <h2 className="page-title">My Attendance</h2>
-      <p style={{ marginTop: -12, marginBottom: 20, color: "#888", fontSize: 14 }}>
+      <p className="page-subtitle">
         Showing stats for <strong>{monthLabel}</strong>
       </p>
 
       {/* Summary stat cards — per selected month */}
-      <div className="stat-grid" style={{ gridTemplateColumns: "repeat(5, 1fr)" }}>
+      <div className="stat-grid">
         <div className="stat-card">
           <div className="stat-num stat-num--blue">{monthStats.totalDays}</div>
           <div className="stat-label">Total Days</div>
@@ -423,7 +426,7 @@ export default function MyAttendance() {
           <div className="stat-label">Present</div>
         </div>
         <div className="stat-card">
-          <div className="stat-num" style={{ color: "#059669" }}>{monthStats.late}</div>
+          <div className="stat-num" style={{ color: "#b45309" }}>{monthStats.late}</div>
           <div className="stat-label">Late</div>
         </div>
         <div className="stat-card">

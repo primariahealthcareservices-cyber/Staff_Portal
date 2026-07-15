@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import "./EmployeeDashboard.css";
 
 const API = "http://localhost:5000/api";
 
@@ -61,15 +62,15 @@ function SubmitReportForm({ onSubmitted }) {
   }
 
   return (
-    <div style={styles.card}>
-      <h3 style={{ marginTop: 0, marginBottom: 20, color: "#1e293b" }}>Submit New Report</h3>
+    <div className="card">
+      <h3 style={{ marginTop: 0, marginBottom: 20 }}>Submit New Report</h3>
 
-      <div style={styles.formGrid}>
+      <div className="wr-form-grid">
         {/* Report Type */}
         <div>
-          <label style={styles.label}>Report Type</label>
+          <label className="form-label">Report Type</label>
           <select
-            style={styles.select}
+            className="form-input"
             value={form.report_type}
             onChange={(e) => setForm({ ...form, report_type: e.target.value })}
           >
@@ -80,14 +81,14 @@ function SubmitReportForm({ onSubmitted }) {
 
         {/* Period Label */}
         <div>
-          <label style={styles.label}>
+          <label className="form-label">
             Period{" "}
-            <span style={{ color: "#94a3b8", fontWeight: 400 }}>
+            <span style={{ color: "#98a2b3", fontWeight: 400 }}>
               {form.report_type === "weekly" ? "(e.g. Week 24, 2025)" : "(e.g. June 2025)"}
             </span>
           </label>
           <input
-            style={styles.input}
+            className="form-input"
             placeholder={form.report_type === "weekly" ? "Week 24, 2025" : "June 2025"}
             value={form.period_label}
             onChange={(e) => setForm({ ...form, period_label: e.target.value })}
@@ -96,9 +97,9 @@ function SubmitReportForm({ onSubmitted }) {
 
         {/* Title */}
         <div style={{ gridColumn: "1 / -1" }}>
-          <label style={styles.label}>Report Title</label>
+          <label className="form-label">Report Title</label>
           <input
-            style={styles.input}
+            className="form-input"
             placeholder="Brief title describing the report content"
             value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })}
@@ -107,8 +108,8 @@ function SubmitReportForm({ onSubmitted }) {
 
         {/* PDF Upload */}
         <div style={{ gridColumn: "1 / -1" }}>
-          <label style={styles.label}>Upload PDF (max 10 MB)</label>
-          <div style={styles.fileDropZone}>
+          <label className="form-label">Upload PDF (max 10 MB)</label>
+          <div className="wr-drop-zone">
             <input
               id="pdf-input"
               type="file"
@@ -117,12 +118,12 @@ function SubmitReportForm({ onSubmitted }) {
               onChange={(e) => setFile(e.target.files[0] || null)}
             />
             <button
-              style={styles.btnSecondary}
+              className="btn-secondary"
               onClick={() => document.getElementById("pdf-input").click()}
             >
               📎 Choose PDF
             </button>
-            <span style={{ marginLeft: 12, color: file ? "#1e293b" : "#94a3b8", fontSize: 14 }}>
+            <span style={{ color: file ? "#172033" : "#98a2b3", fontSize: 13.5, wordBreak: "break-all" }}>
               {file ? file.name : "No file chosen"}
             </span>
           </div>
@@ -130,13 +131,13 @@ function SubmitReportForm({ onSubmitted }) {
       </div>
 
       {msg.text && (
-        <p style={{ color: msg.ok ? "#2e7d32" : "#c62828", marginTop: 12, fontSize: 14 }}>
+        <p style={{ color: msg.ok ? "#0d9488" : "#e11d48", marginTop: 12, fontSize: 13.5 }}>
           {msg.text}
         </p>
       )}
 
       <div style={{ marginTop: 20 }}>
-        <button style={styles.btnPrimary} onClick={handleSubmit} disabled={loading}>
+        <button className="btn-primary" style={{ marginTop: 0, padding: "10px 24px" }} onClick={handleSubmit} disabled={loading}>
           {loading ? "Submitting…" : "Submit Report"}
         </button>
       </div>
@@ -151,17 +152,15 @@ function MyReports({ reports, onDownload }) {
     filter === "all" ? reports : reports.filter((r) => r.report_type === filter);
 
   return (
-    <div style={styles.card}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <h3 style={{ margin: 0, color: "#1e293b" }}>My Submitted Reports</h3>
-        <div style={{ display: "flex", gap: 8 }}>
+    <div className="card">
+      <div className="wr-toolbar">
+        <h3 style={{ margin: 0 }}>My Submitted Reports</h3>
+        <div className="wr-filters">
           {["all", "weekly", "monthly"].map((f) => (
             <button
               key={f}
-              style={{
-                ...styles.btnSecondary,
-                ...(filter === f ? { background: "#3b82f6", color: "#fff", border: "none" } : {}),
-              }}
+              className="btn-secondary"
+              style={filter === f ? { background: "#3454d1", color: "#fff", border: "1px solid #3454d1" } : {}}
               onClick={() => setFilter(f)}
             >
               {f.charAt(0).toUpperCase() + f.slice(1)}
@@ -171,49 +170,52 @@ function MyReports({ reports, onDownload }) {
       </div>
 
       {filtered.length === 0 ? (
-        <p style={{ color: "#94a3b8" }}>No reports found.</p>
+        <p style={{ color: "#98a2b3" }}>No reports found.</p>
       ) : (
-        <table style={styles.table}>
-          <thead>
-            <tr>
-              <th style={styles.th}>Type</th>
-              <th style={styles.th}>Period</th>
-              <th style={styles.th}>Title</th>
-              <th style={styles.th}>File</th>
-              <th style={styles.th}>Submitted</th>
-              <th style={styles.th}>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((r, i) => (
-              <tr key={r.id} style={{ background: i % 2 === 0 ? "#fafafa" : "#fff" }}>
-                <td style={styles.td}>
-                  <span
-                    style={{
-                      ...styles.badge,
-                      background: r.report_type === "weekly" ? "#dbeafe" : "#fef9c3",
-                      color: r.report_type === "weekly" ? "#1d4ed8" : "#854d0e",
-                    }}
-                  >
-                    {r.report_type === "weekly" ? "Weekly" : "Monthly"}
-                  </span>
-                </td>
-                <td style={styles.td}>{r.period_label}</td>
-                <td style={styles.td}>{r.title}</td>
-                <td style={styles.td} style={{ color: "#475569", fontSize: 13 }}>{r.pdf_filename}</td>
-                <td style={styles.td}>{r.submitted_at}</td>
-                <td style={styles.td}>
-                  <button
-                    style={{ ...styles.btnSmall, background: "#e0f2fe", color: "#0369a1" }}
-                    onClick={() => onDownload(r.id, r.pdf_filename)}
-                  >
-                    ⬇ Download
-                  </button>
-                </td>
+        <div className="table-scroll">
+          <table className="data-table" style={{ minWidth: 620 }}>
+            <thead>
+              <tr>
+                <th className="data-th">Type</th>
+                <th className="data-th">Period</th>
+                <th className="data-th">Title</th>
+                <th className="data-th">File</th>
+                <th className="data-th">Submitted</th>
+                <th className="data-th">Action</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {filtered.map((r, i) => (
+                <tr key={r.id} style={{ background: i % 2 === 0 ? "#fafafa" : "#fff" }}>
+                  <td className="data-td">
+                    <span
+                      className="badge"
+                      style={{
+                        background: r.report_type === "weekly" ? "#eaefff" : "#fef3e2",
+                        color: r.report_type === "weekly" ? "#3454d1" : "#b45309",
+                      }}
+                    >
+                      {r.report_type === "weekly" ? "Weekly" : "Monthly"}
+                    </span>
+                  </td>
+                  <td className="data-td">{r.period_label}</td>
+                  <td className="data-td">{r.title}</td>
+                  <td className="data-td" style={{ color: "#475569", fontSize: 12.5 }}>{r.pdf_filename}</td>
+                  <td className="data-td">{r.submitted_at}</td>
+                  <td className="data-td">
+                    <button
+                      className="btn-small"
+                      style={{ background: "#e0f2fe", color: "#0369a1" }}
+                      onClick={() => onDownload(r.id, r.pdf_filename)}
+                    >
+                      ⬇ Download
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );
@@ -251,92 +253,9 @@ export default function WorkReport() {
 
   return (
     <div>
-      <h2 style={styles.pageTitle}>Work Reports</h2>
+      <h2 className="page-title">Work Reports</h2>
       <SubmitReportForm onSubmitted={fetchReports} />
       <MyReports reports={reports} onDownload={handleDownload} />
     </div>
   );
 }
-
-// ── Styles ────────────────────────────────────────────────────────────────────
-const styles = {
-  pageTitle: { margin: "0 0 20px 0", fontSize: 22, color: "#1e293b" },
-  card: {
-    background: "#fff",
-    borderRadius: 8,
-    padding: 20,
-    marginBottom: 16,
-    boxShadow: "0 1px 4px rgba(0,0,0,0.08)",
-  },
-  formGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 },
-  label: { fontSize: 13, color: "#475569", fontWeight: 500, display: "block", marginBottom: 4 },
-  input: {
-    width: "100%",
-    padding: "8px 12px",
-    border: "1px solid #cbd5e1",
-    borderRadius: 6,
-    fontSize: 14,
-    boxSizing: "border-box",
-  },
-  select: {
-    width: "100%",
-    padding: "8px 12px",
-    border: "1px solid #cbd5e1",
-    borderRadius: 6,
-    fontSize: 14,
-    boxSizing: "border-box",
-    background: "#fff",
-  },
-  fileDropZone: {
-    display: "flex",
-    alignItems: "center",
-    padding: "12px",
-    border: "2px dashed #cbd5e1",
-    borderRadius: 6,
-    marginTop: 4,
-  },
-  badge: {
-    display: "inline-block",
-    padding: "3px 10px",
-    borderRadius: 20,
-    fontSize: 12,
-    fontWeight: 600,
-  },
-  table: { width: "100%", borderCollapse: "collapse", fontSize: 14 },
-  th: {
-    textAlign: "left",
-    padding: "10px 12px",
-    background: "#f8fafc",
-    color: "#475569",
-    borderBottom: "1px solid #e2e8f0",
-    fontWeight: 600,
-  },
-  td: { padding: "10px 12px", borderBottom: "1px solid #f1f5f9", color: "#1e293b" },
-  btnPrimary: {
-    background: "#3b82f6",
-    color: "#fff",
-    border: "none",
-    padding: "10px 24px",
-    borderRadius: 6,
-    cursor: "pointer",
-    fontSize: 14,
-    fontWeight: 500,
-  },
-  btnSecondary: {
-    background: "#f1f5f9",
-    color: "#334155",
-    border: "1px solid #cbd5e1",
-    padding: "6px 14px",
-    borderRadius: 6,
-    cursor: "pointer",
-    fontSize: 13,
-  },
-  btnSmall: {
-    border: "none",
-    padding: "4px 10px",
-    borderRadius: 4,
-    cursor: "pointer",
-    fontSize: 12,
-    fontWeight: 500,
-  },
-};
