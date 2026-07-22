@@ -3,6 +3,7 @@ import { AuthContext } from "../../context/AuthContext";
 import "./AdminDashboard.css";
 
 const API = "http://localhost:5000/api";
+const LOGO_SRC = "/primaria.png";
 
 function authHeaders() {
   const token = localStorage.getItem("token");
@@ -10,7 +11,7 @@ function authHeaders() {
 }
 
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
-function Sidebar({ active, setActive, unreadCount, onLogout }) {
+function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
   const links = [
     { key: "dashboard",    label: "Dashboard",         icon: "🏠" },
     { key: "users",        label: "User Management",   icon: "👥" },
@@ -22,14 +23,20 @@ function Sidebar({ active, setActive, unreadCount, onLogout }) {
     { key: "profile",      label: "Profile",           icon: "👤" },
   ];
 
+  function handleNavClick(key) {
+    setActive(key);
+    onClose();
+  }
+
   return (
-    <div className="ad-sidebar">
+    <div className={`ad-sidebar${open ? " ad-sidebar--open" : ""}`}>
       <div className="ad-sidebar-brand">
-        <div className="ad-sidebar-brand-icon">⚙️</div>
-        <div>
-          <div className="ad-sidebar-brand-title">Admin Panel</div>
-          <div className="ad-sidebar-brand-sub">Full System Control</div>
+        <img src={LOGO_SRC} alt="Primaria logo" className="ad-sidebar-logo" />
+        <div className="ad-sidebar-brand-text">
+          <div className="ad-sidebar-brand-title">Primaria</div>
+          <div className="ad-sidebar-brand-sub">Admin Panel</div>
         </div>
+        <button className="ad-sidebar-close-btn" onClick={onClose} aria-label="Close menu">✕</button>
       </div>
 
       <div className="ad-sidebar-section">Navigation</div>
@@ -38,7 +45,7 @@ function Sidebar({ active, setActive, unreadCount, onLogout }) {
           <div
             key={l.key}
             className={`ad-nav-link${active === l.key ? " active" : ""}`}
-            onClick={() => setActive(l.key)}
+            onClick={() => handleNavClick(l.key)}
           >
             <span className="nav-icon">{l.icon}</span>
             <span style={{ flex: 1 }}>{l.label}</span>
@@ -832,7 +839,7 @@ function RegisterEmployeeTab() {
 
         <form onSubmit={handleSubmit}>
           {/* Profile Image */}
-          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24, flexWrap: "wrap" }}>
             {imagePreview ? (
               <img src={imagePreview} alt="Preview" style={{ width: 80, height: 80, borderRadius: "50%", objectFit: "cover", border: "3px solid #e2e8f0" }} />
             ) : (
@@ -884,7 +891,7 @@ function RegisterEmployeeTab() {
             </div>
           </div>
 
-          <div style={{ marginTop: 24, display: "flex", gap: 12 }}>
+          <div style={{ marginTop: 24, display: "flex", gap: 12, flexWrap: "wrap" }}>
             <button type="submit" className="ad-btn ad-btn-primary" disabled={loading}>
               {loading ? "⏳ Registering…" : "➕ Register User"}
             </button>
@@ -1016,7 +1023,7 @@ function ProfileTab() {
       </div>
 
       <div className="ad-card" style={{ maxWidth: 700 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
           <div className="ad-profile-avatar-placeholder">{initials}</div>
           <div>
             <div style={{ fontSize: 20, fontWeight: 700, color: "#0f172a" }}>{profile.name}</div>
@@ -1092,6 +1099,7 @@ const AdminDashboard = () => {
   const [attendance, setAttendance] = useState([]);
   const [allUsers, setAllUsers]   = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const fetchAll = useCallback(() => {
     fetch(`${API}/leave/all`, { headers: authHeaders() })
@@ -1108,15 +1116,58 @@ const AdminDashboard = () => {
 
   useEffect(() => { fetchAll(); }, [active]);
 
+  // Close the mobile drawer automatically if the viewport grows back to desktop
+  useEffect(() => {
+    function handleResize() {
+      if (window.innerWidth > 768) setSidebarOpen(false);
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
   function handleLeaveAction(id, status) {
     fetch(`${API}/leave/update/${id}`, {
       method: "PUT", headers: authHeaders(), body: JSON.stringify({ status }),
     }).then(() => fetchAll());
   }
 
+  const activeLabel =
+    {
+      dashboard: "Dashboard", users: "User Management", leaves: "Leave Requests",
+      attendance: "All Attendance", workreports: "Work Reports", register: "Register Employee",
+      notifications: "Notifications", profile: "Profile",
+    }[active] || "";
+
   return (
     <div className="ad-layout">
-      <Sidebar active={active} setActive={setActive} unreadCount={unreadCount} onLogout={logout} />
+      {/* Mobile-only top bar with logo + hamburger toggle */}
+      <div className="ad-mobile-topbar">
+        <img src={LOGO_SRC} alt="Primaria logo" className="ad-mobile-topbar-logo" />
+        <span className="ad-mobile-topbar-title">{activeLabel}</span>
+        <button
+          className="ad-mobile-menu-btn"
+          onClick={() => setSidebarOpen(true)}
+          aria-label="Open menu"
+        >
+          ☰
+        </button>
+      </div>
+
+      {/* Backdrop shown behind the drawer on mobile */}
+      <div
+        className={`ad-sidebar-overlay${sidebarOpen ? " ad-sidebar-overlay--visible" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+
+      <Sidebar
+        active={active}
+        setActive={setActive}
+        unreadCount={unreadCount}
+        onLogout={logout}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
+
       <main className="ad-main">
         {active === "dashboard"     && <DashboardTab user={user} leaves={leaves} attendance={attendance} allUsers={allUsers} />}
         {active === "users"         && <UserManagementTab allUsers={allUsers} onRefresh={fetchAll} />}

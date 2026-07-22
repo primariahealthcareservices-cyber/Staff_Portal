@@ -58,6 +58,7 @@ def compute_hours(start, end):
 def serialize_record(r):
     return {
         "id": r.id,
+        "user_id": r.user_id,
         "date": str(r.date),
         "status": r.status,
         "login_time": r.login_time.strftime("%H:%M:%S") if r.login_time else None,
@@ -70,6 +71,20 @@ def serialize_record(r):
         "logout_address": r.logout_address,
         "working_hours": compute_hours(r.login_time, r.logout_time),
     }
+
+
+def _parse_time_on_date(t_str, base_date):
+    """Parse a 'HH:MM' or 'HH:MM:SS' string into a datetime on base_date.
+    Returns None if t_str is falsy. Raises ValueError on bad format."""
+    if not t_str:
+        return None
+    for fmt in ("%H:%M:%S", "%H:%M"):
+        try:
+            t = datetime.strptime(t_str, fmt).time()
+            return datetime.combine(base_date, t)
+        except ValueError:
+            continue
+    raise ValueError(f"Invalid time format: {t_str}. Use HH:MM or HH:MM:SS.")
 
 
 # ─── check-in ───────────────────────────────────────────────────────────────
@@ -265,6 +280,112 @@ def employee_attendance(employee_id):
         return jsonify({"attendance": data}), 200
 
     except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
+
+# ─── manager: create / edit an employee's attendance record ─────────────────
+@attendance_bp.route("/manager-update", methods=["POST", "PUT"])
+@jwt_required()
+def manager_update_attendance():
+    """Manager/Admin: create or correct an attendance record for any employee.
+
+    Used when an employee forgot to check in/out, or a record needs a
+    manual correction. Accepts JSON body:
+        {
+          "user_id": 12,
+          "date": "2026-07-15",
+          "status": "present" | "absent" | "late",
+          "login_time": "09:30"   (optional, "HH:MM" or "HH:MM:SS"),
+          "logout_time": "18:15"  (optional, "HH:MM" or "HH:MM:SS")
+        }
+
+    If status is "absent", any existing check-in/out data is cleared.
+    If a record for that employee/date doesn't exist yet, one is created.
+    """
+    try:
+        actor_id = int(get_jwt_identity())
+        actor = User.query.get(actor_id)
+
+        if not actor or actor.role not in ("manager", "admin"):
+            return jsonify({"error": "Unauthorized. Only managers and admins can edit attendance."}), 403
+
+        payload = request.get_json(silent=True) or {}
+        target_user_id = payload.get("user_id")
+        date_str = (payload.get("date") or "").strip()
+        status = (payload.get("status") or "").strip()
+        login_time_str = (payload.get("login_time") or "").strip()
+        logout_time_str = (payload.get("logout_time") or "").strip()
+
+        if not target_user_id or not date_str:
+            return jsonify({"error": "user_id and date are required."}), 400
+
+        if status not in ("present", "absent", "late"):
+            return jsonify({"error": "Invalid status. Must be present, absent, or late."}), 400
+
+        target_user = User.query.get(target_user_id)
+        if not target_user:
+            return jsonify({"error": "Employee not found."}), 404
+
+        try:
+            record_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"error": "Invalid date format. Use YYYY-MM-DD."}), 400
+
+        if record_date > date.today():
+            return jsonify({"error": "Cannot mark attendance for a future date."}), 400
+
+        try:
+            login_dt = _parse_time_on_date(login_time_str, record_date)
+            logout_dt = _parse_time_on_date(logout_time_str, record_date)
+        except ValueError as ve:
+            return jsonify({"error": str(ve)}), 400
+
+        if login_dt and logout_dt and logout_dt <= login_dt:
+            return jsonify({"error": "Check-out time must be after check-in time."}), 400
+
+        if status in ("present", "late") and not login_dt:
+            return jsonify({"error": "Check-in time is required when marking present/late."}), 400
+
+        record = Attendance.query.filter_by(user_id=target_user_id, date=record_date).first()
+        if not record:
+            record = Attendance(user_id=target_user_id, date=record_date)
+            db.session.add(record)
+
+        record.status = status
+
+        if status == "absent":
+            # Clear any check-in/out data when marking absent
+            record.login_time = None
+            record.logout_time = None
+            record.login_latitude = None
+            record.login_longitude = None
+            record.login_address = None
+            record.logout_latitude = None
+            record.logout_longitude = None
+            record.logout_address = None
+        else:
+            record.login_time = login_dt
+            record.logout_time = logout_dt
+            # Manual edits made by a manager have no GPS data attached
+            record.login_latitude = None
+            record.login_longitude = None
+            record.login_address = f"Marked manually by {actor.name}"
+            record.logout_latitude = None
+            record.logout_longitude = None
+            record.logout_address = f"Marked manually by {actor.name}" if logout_dt else None
+
+        record.marked_at = datetime.now()
+
+        db.session.commit()
+
+        return jsonify({
+            "message": f"Attendance for '{target_user.name}' on {record_date} updated successfully.",
+            "record": serialize_record(record),
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 

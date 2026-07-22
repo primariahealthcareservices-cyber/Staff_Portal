@@ -17,8 +17,8 @@ def login():
         if not data:
             return jsonify({"error": "No data received"}), 400
 
-        email = data.get("email")
-        password = data.get("password")
+        email = (data.get("email") or "").strip().lower()
+        password = data.get("password") or ""
 
         if not email or not password:
             return jsonify({"error": "Email and Password are required"}), 400
@@ -26,10 +26,10 @@ def login():
         user = User.query.filter_by(email=email).first()
 
         if user is None:
-            return jsonify({"error": "User not found"}), 401
+            return jsonify({"error": "Invalid email. No account found with this email address."}), 401
 
         if not user.check_password(password):
-            return jsonify({"error": "Invalid password"}), 401
+            return jsonify({"error": "Invalid password. Please try again."}), 401
 
         if not user.is_active:
             return jsonify({
