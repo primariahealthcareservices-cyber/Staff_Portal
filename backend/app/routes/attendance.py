@@ -1,7 +1,7 @@
 from flask import Blueprint, request, jsonify, Response
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app import db
-from app.models import User, Attendance
+from app.models import User, Attendance, Notification
 from datetime import date, datetime, time as dtime
 import traceback
 import csv
@@ -58,7 +58,6 @@ def compute_hours(start, end):
 def serialize_record(r):
     return {
         "id": r.id,
-        "user_id": r.user_id,
         "date": str(r.date),
         "status": r.status,
         "login_time": r.login_time.strftime("%H:%M:%S") if r.login_time else None,
@@ -70,21 +69,22 @@ def serialize_record(r):
         "logout_longitude": float(r.logout_longitude) if r.logout_longitude is not None else None,
         "logout_address": r.logout_address,
         "working_hours": compute_hours(r.login_time, r.logout_time),
+        "edited_by_manager": bool(getattr(r, "edited_by_manager", False)),
     }
 
 
-def _parse_time_on_date(t_str, base_date):
-    """Parse a 'HH:MM' or 'HH:MM:SS' string into a datetime on base_date.
-    Returns None if t_str is falsy. Raises ValueError on bad format."""
-    if not t_str:
+def _parse_time_on_date(record_date, t):
+    """Accepts 'HH:MM' or 'HH:MM:SS' and returns a datetime on record_date, or None."""
+    if not t:
         return None
-    for fmt in ("%H:%M:%S", "%H:%M"):
-        try:
-            t = datetime.strptime(t_str, fmt).time()
-            return datetime.combine(base_date, t)
-        except ValueError:
-            continue
-    raise ValueError(f"Invalid time format: {t_str}. Use HH:MM or HH:MM:SS.")
+    try:
+        parts = t.split(":")
+        if len(parts) == 2:
+            t = t + ":00"
+        parsed = datetime.strptime(t, "%H:%M:%S").time()
+        return datetime.combine(record_date, parsed)
+    except ValueError:
+        return None
 
 
 # ─── check-in ───────────────────────────────────────────────────────────────
@@ -284,25 +284,13 @@ def employee_attendance(employee_id):
         return jsonify({"error": str(e)}), 500
 
 
-# ─── manager: create / edit an employee's attendance record ─────────────────
-@attendance_bp.route("/manager-update", methods=["POST", "PUT"])
+@attendance_bp.route("/manager-update", methods=["POST", "PUT", "OPTIONS"])
 @jwt_required()
 def manager_update_attendance():
-    """Manager/Admin: create or correct an attendance record for any employee.
-
-    Used when an employee forgot to check in/out, or a record needs a
-    manual correction. Accepts JSON body:
-        {
-          "user_id": 12,
-          "date": "2026-07-15",
-          "status": "present" | "absent" | "late",
-          "login_time": "09:30"   (optional, "HH:MM" or "HH:MM:SS"),
-          "logout_time": "18:15"  (optional, "HH:MM" or "HH:MM:SS")
-        }
-
-    If status is "absent", any existing check-in/out data is cleared.
-    If a record for that employee/date doesn't exist yet, one is created.
-    """
+    """Manager/Admin: create a missing record or correct an existing one
+    (status, check-in time, check-out time) for any employee/date."""
+    if request.method == "OPTIONS":
+        return "", 200
     try:
         actor_id = int(get_jwt_identity())
         actor = User.query.get(actor_id)
@@ -310,21 +298,21 @@ def manager_update_attendance():
         if not actor or actor.role not in ("manager", "admin"):
             return jsonify({"error": "Unauthorized. Only managers and admins can edit attendance."}), 403
 
-        payload = request.get_json(silent=True) or {}
-        target_user_id = payload.get("user_id")
-        date_str = (payload.get("date") or "").strip()
-        status = (payload.get("status") or "").strip()
-        login_time_str = (payload.get("login_time") or "").strip()
-        logout_time_str = (payload.get("logout_time") or "").strip()
+        data = request.get_json(silent=True) or {}
+        employee_id = data.get("employee_id")
+        date_str = (data.get("date") or "").strip()
+        status = (data.get("status") or "").strip()
+        login_time_str = data.get("login_time")
+        logout_time_str = data.get("logout_time")
 
-        if not target_user_id or not date_str:
-            return jsonify({"error": "user_id and date are required."}), 400
+        if not employee_id or not date_str or not status:
+            return jsonify({"error": "employee_id, date, and status are required."}), 400
 
         if status not in ("present", "absent", "late"):
-            return jsonify({"error": "Invalid status. Must be present, absent, or late."}), 400
+            return jsonify({"error": "Status must be one of: present, absent, late."}), 400
 
-        target_user = User.query.get(target_user_id)
-        if not target_user:
+        employee = User.query.get(employee_id)
+        if not employee:
             return jsonify({"error": "Employee not found."}), 404
 
         try:
@@ -335,27 +323,22 @@ def manager_update_attendance():
         if record_date > date.today():
             return jsonify({"error": "Cannot mark attendance for a future date."}), 400
 
-        try:
-            login_dt = _parse_time_on_date(login_time_str, record_date)
-            logout_dt = _parse_time_on_date(logout_time_str, record_date)
-        except ValueError as ve:
-            return jsonify({"error": str(ve)}), 400
+        # basic sanity check: logout must not be before login
+        if status in ("present", "late") and login_time_str and logout_time_str:
+            lt = _parse_time_on_date(record_date, login_time_str)
+            ot = _parse_time_on_date(record_date, logout_time_str)
+            if lt and ot and ot < lt:
+                return jsonify({"error": "Check-out time cannot be earlier than check-in time."}), 400
 
-        if login_dt and logout_dt and logout_dt <= login_dt:
-            return jsonify({"error": "Check-out time must be after check-in time."}), 400
-
-        if status in ("present", "late") and not login_dt:
-            return jsonify({"error": "Check-in time is required when marking present/late."}), 400
-
-        record = Attendance.query.filter_by(user_id=target_user_id, date=record_date).first()
+        record = Attendance.query.filter_by(user_id=employee_id, date=record_date).first()
+        was_new = record is None
         if not record:
-            record = Attendance(user_id=target_user_id, date=record_date)
+            record = Attendance(user_id=employee_id, date=record_date)
             db.session.add(record)
 
         record.status = status
 
         if status == "absent":
-            # Clear any check-in/out data when marking absent
             record.login_time = None
             record.logout_time = None
             record.login_latitude = None
@@ -365,23 +348,42 @@ def manager_update_attendance():
             record.logout_longitude = None
             record.logout_address = None
         else:
-            record.login_time = login_dt
-            record.logout_time = logout_dt
-            # Manual edits made by a manager have no GPS data attached
-            record.login_latitude = None
-            record.login_longitude = None
-            record.login_address = f"Marked manually by {actor.name}"
-            record.logout_latitude = None
-            record.logout_longitude = None
-            record.logout_address = f"Marked manually by {actor.name}" if logout_dt else None
+            new_login = _parse_time_on_date(record_date, login_time_str)
+            new_logout = _parse_time_on_date(record_date, logout_time_str)
+            # Only overwrite if a value was actually supplied
+            if login_time_str is not None:
+                record.login_time = new_login
+            if logout_time_str is not None:
+                record.logout_time = new_logout
 
         record.marked_at = datetime.now()
+        if hasattr(record, "edited_by_manager"):
+            record.edited_by_manager = True
+
+        # notify the employee about the manual correction
+        action_word = "added" if was_new else "updated"
+        notif = Notification(
+            user_id=employee_id,
+            message=(
+                f"Your attendance for {record_date} was {action_word} by "
+                f"{actor.name} and marked as '{status}'."
+            ),
+            is_read=False
+        )
+        db.session.add(notif)
 
         db.session.commit()
 
+        item = serialize_record(record)
+        item.update({
+            "user_id": employee.id,
+            "user_name": employee.name,
+            "user_email": employee.email,
+        })
+
         return jsonify({
-            "message": f"Attendance for '{target_user.name}' on {record_date} updated successfully.",
-            "record": serialize_record(record),
+            "message": f"Attendance for {employee.name} on {record_date} {action_word} successfully.",
+            "record": item,
         }), 200
 
     except Exception as e:

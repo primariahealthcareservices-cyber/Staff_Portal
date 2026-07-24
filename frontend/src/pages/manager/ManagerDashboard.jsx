@@ -15,8 +15,14 @@ function authHeadersNoContentType() {
   return { Authorization: `Bearer ${token}` };
 }
 
+function toHHMM(t) {
+  // "09:15:00" -> "09:15" (for <input type="time">)
+  if (!t) return "";
+  return t.slice(0, 5);
+}
+
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
-function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
+function Sidebar({ active, setActive, unreadCount, onLogout }) {
   const links = [
     { key: "dashboard",      label: "Dashboard",        icon: "🏠" },
     { key: "leaves",         label: "Leave Requests",   icon: "📋" },
@@ -28,20 +34,14 @@ function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
     { key: "profile",        label: "Profile",          icon: "👤" },
   ];
 
-  function handleNavClick(key) {
-    setActive(key);
-    onClose();
-  }
-
   return (
-    <div className={`md-sidebar${open ? " md-sidebar--open" : ""}`}>
+    <div className="md-sidebar">
       <div className="md-sidebar-brand">
-        <img src={LOGO_SRC} alt="Primaria logo" className="md-sidebar-logo" />
-        <div className="md-sidebar-brand-text">
-          <div className="md-sidebar-brand-title">Primaria</div>
-          <div className="md-sidebar-brand-sub">Manager Panel</div>
+        <div className="md-sidebar-brand-icon">🏢</div>
+        <div>
+          <div className="md-sidebar-brand-title">Manager Panel</div>
+          <div className="md-sidebar-brand-sub">Staff Management</div>
         </div>
-        <button className="md-sidebar-close-btn" onClick={onClose} aria-label="Close menu">✕</button>
       </div>
 
       <div className="md-sidebar-section">Navigation</div>
@@ -50,7 +50,7 @@ function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
           <div
             key={l.key}
             className={`md-nav-link${active === l.key ? " active" : ""}`}
-            onClick={() => handleNavClick(l.key)}
+            onClick={() => setActive(l.key)}
           >
             <span className="nav-icon">{l.icon}</span>
             <span style={{ flex: 1 }}>{l.label}</span>
@@ -263,32 +263,178 @@ function LeavesTab({ leaves, onAction }) {
   );
 }
 
+// ─── Edit / Add Attendance Modal (manager override) ──────────────────────────
+function EditAttendanceModal({
+  employees = [],          // used for the dropdown when employeeId is not fixed
+  fixedEmployeeId = null,
+  fixedEmployeeName = "",
+  fixedDate = null,
+  existingRecord = null,   // { status, login_time, logout_time } (login/logout as "HH:MM:SS" or null)
+  onClose,
+  onSaved,
+}) {
+  const today = new Date().toISOString().split("T")[0];
+
+  const [employeeId, setEmployeeId] = useState(fixedEmployeeId || "");
+  const [dateVal, setDateVal] = useState(fixedDate || today);
+  const [status, setStatus] = useState(existingRecord?.status || "present");
+  const [loginTime, setLoginTime] = useState(toHHMM(existingRecord?.login_time) || "09:00");
+  const [logoutTime, setLogoutTime] = useState(toHHMM(existingRecord?.logout_time) || "18:00");
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState({ text: "", ok: true });
+
+  const isFixedEmployee = !!fixedEmployeeId;
+  const isFixedDate = !!fixedDate;
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setMsg({ text: "", ok: true });
+
+    if (!employeeId) {
+      setMsg({ text: "Please select an employee.", ok: false });
+      return;
+    }
+    if (!dateVal) {
+      setMsg({ text: "Please choose a date.", ok: false });
+      return;
+    }
+    if (dateVal > today) {
+      setMsg({ text: "Cannot mark attendance for a future date.", ok: false });
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const res = await fetch(`${API}/attendance/manager-update`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          employee_id: employeeId,
+          date: dateVal,
+          status,
+          login_time: status === "absent" ? null : loginTime,
+          logout_time: status === "absent" ? null : logoutTime,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to update attendance.");
+      onSaved && onSaved(data.record);
+    } catch (err) {
+      setMsg({ text: err.message, ok: false });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="md-modal-overlay" onClick={onClose}>
+      <div className="md-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+        <div className="md-modal-header">
+          <div>
+            <h3 style={{ margin: 0, color: "#0f172a" }}>✏️ {existingRecord ? "Edit" : "Mark"} Attendance</h3>
+            <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>
+              {isFixedEmployee ? fixedEmployeeName : "Select an employee, date, and status"}
+            </p>
+          </div>
+          <button className="md-modal-close" onClick={onClose}>×</button>
+        </div>
+
+        {msg.text && <div className={`md-alert ${msg.ok ? "md-alert-success" : "md-alert-error"}`}>{msg.text}</div>}
+
+        <form onSubmit={handleSubmit}>
+          <div className="md-form-grid">
+            {!isFixedEmployee && (
+              <div className="md-form-group" style={{ gridColumn: "1 / -1" }}>
+                <label className="md-label">Employee *</label>
+                <select className="md-input" required value={employeeId} onChange={(e) => setEmployeeId(e.target.value)}>
+                  <option value="">— Select employee —</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id ?? emp.user_id} value={emp.id ?? emp.user_id}>
+                      {emp.name ?? emp.user_name} ({emp.email ?? emp.user_email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="md-form-group">
+              <label className="md-label">Date *</label>
+              <input
+                type="date"
+                className="md-input"
+                required
+                max={today}
+                value={dateVal}
+                disabled={isFixedDate}
+                onChange={(e) => setDateVal(e.target.value)}
+              />
+            </div>
+
+            <div className="md-form-group">
+              <label className="md-label">Status *</label>
+              <select className="md-input" value={status} onChange={(e) => setStatus(e.target.value)}>
+                <option value="present">Present</option>
+                <option value="late">Late</option>
+                <option value="absent">Absent</option>
+              </select>
+            </div>
+
+            {status !== "absent" && (
+              <>
+                <div className="md-form-group">
+                  <label className="md-label">Check-In Time</label>
+                  <input type="time" className="md-input" value={loginTime} onChange={(e) => setLoginTime(e.target.value)} />
+                </div>
+                <div className="md-form-group">
+                  <label className="md-label">Check-Out Time</label>
+                  <input type="time" className="md-input" value={logoutTime} onChange={(e) => setLogoutTime(e.target.value)} />
+                </div>
+              </>
+            )}
+          </div>
+
+          <div style={{ marginTop: 20, display: "flex", gap: 10 }}>
+            <button type="submit" className="md-btn md-btn-primary" disabled={saving}>
+              {saving ? "⏳ Saving…" : "💾 Save Attendance"}
+            </button>
+            <button type="button" className="md-btn md-btn-secondary" onClick={onClose}>Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 // ─── Monthly Attendance Modal ─────────────────────────────────────────────────
-function MonthlyAttendanceModal({ employee, onClose }) {
+function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
   const [records, setRecords] = useState([]);
   const [month, setMonth] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
   });
+  const [dayEditDate, setDayEditDate] = useState(null);
 
-  useEffect(() => {
+  const fetchRecords = useCallback(() => {
     fetch(`${API}/attendance/employee/${employee.user_id}?month=${month}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((d) => setRecords(d.attendance || []));
   }, [employee.user_id, month]);
+
+  useEffect(() => { fetchRecords(); }, [fetchRecords]);
 
   const [year, mon] = month.split("-").map(Number);
   const daysInMonth = new Date(year, mon, 0).getDate();
   const firstDay = new Date(year, mon - 1, 1).getDay();
 
   const dateMap = {};
-  records.forEach((r) => { dateMap[r.date] = r.status; });
+  records.forEach((r) => { dateMap[r.date] = r; });
 
   const totalWorkDays = records.length;
-  const presentDays = records.filter((r) => r.status === "present").length;
+  const presentDays = records.filter((r) => r.status === "present" || r.status === "late").length;
   const absentDays = totalWorkDays - presentDays;
 
   const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const today = new Date().toISOString().split("T")[0];
 
   return (
     <div className="md-modal-overlay" onClick={onClose}>
@@ -301,13 +447,14 @@ function MonthlyAttendanceModal({ employee, onClose }) {
           <button className="md-modal-close" onClick={onClose}>×</button>
         </div>
 
-        <div style={{ marginBottom: 16 }}>
+        <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
           <input
             type="month"
             className="md-select"
             value={month}
             onChange={(e) => setMonth(e.target.value)}
           />
+          <span style={{ fontSize: 12, color: "#94a3b8" }}>Click any past/today date to edit it</span>
         </div>
 
         <div className="md-attendance-summary">
@@ -335,37 +482,62 @@ function MonthlyAttendanceModal({ employee, onClose }) {
           {Array.from({ length: daysInMonth }, (_, i) => {
             const day = i + 1;
             const dateStr = `${month}-${String(day).padStart(2, "0")}`;
-            const today = new Date().toISOString().split("T")[0];
-            const status = dateMap[dateStr];
+            const rec = dateMap[dateStr];
+            const status = rec?.status;
             let cls = "future";
-            if (dateStr <= today) cls = status === "present" ? "present" : status === "absent" ? "absent" : "empty";
+            const isPastOrToday = dateStr <= today;
+            if (isPastOrToday) cls = status === "present" || status === "late" ? "present" : status === "absent" ? "absent" : "empty";
             return (
-              <div key={day} className={`md-cal-day ${cls}`} title={status || ""}>
+              <div
+                key={day}
+                className={`md-cal-day ${cls}`}
+                title={status ? `${status}${rec?.edited_by_manager ? " (edited)" : ""}` : isPastOrToday ? "No record — click to add" : ""}
+                style={{ cursor: isPastOrToday ? "pointer" : "default" }}
+                onClick={() => { if (isPastOrToday) setDayEditDate(dateStr); }}
+              >
                 {day}
               </div>
             );
           })}
         </div>
+
+        {dayEditDate && (
+          <EditAttendanceModal
+            fixedEmployeeId={employee.user_id}
+            fixedEmployeeName={employee.user_name}
+            fixedDate={dayEditDate}
+            existingRecord={dateMap[dayEditDate] || null}
+            onClose={() => setDayEditDate(null)}
+            onSaved={() => {
+              setDayEditDate(null);
+              fetchRecords();
+              onGlobalRefresh && onGlobalRefresh();
+            }}
+          />
+        )}
       </div>
     </div>
   );
 }
 
 // ─── Attendance Tab ───────────────────────────────────────────────────────────
-function AttendanceTab() {
+function AttendanceTab({ allEmployees, onGlobalRefresh }) {
   const [records, setRecords] = useState([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("");
   const [selectedEmployee, setSelectedEmployee] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [editModal, setEditModal] = useState(null); // { mode: "add" | "edit", ... }
 
-  useEffect(() => {
+  const fetchRecords = useCallback(() => {
     setLoading(true);
     fetch(`${API}/attendance/all`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((d) => { setRecords(d.attendance || []); setLoading(false); });
   }, []);
+
+  useEffect(() => { fetchRecords(); }, [fetchRecords]);
 
   const filtered = records.filter((a) => {
     const matchSearch = a.user_name?.toLowerCase().includes(search.toLowerCase()) || a.user_email?.toLowerCase().includes(search.toLowerCase());
@@ -391,6 +563,11 @@ function AttendanceTab() {
       });
   }
 
+  function refreshEverything() {
+    fetchRecords();
+    onGlobalRefresh && onGlobalRefresh();
+  }
+
   return (
     <div>
       <div className="md-page-header">
@@ -398,9 +575,14 @@ function AttendanceTab() {
           <h2 className="md-page-title">Team Attendance</h2>
           <p className="md-page-subtitle">{records.length} total records</p>
         </div>
-        <button className="md-btn md-btn-export" onClick={handleExport}>
-          ⬇ Export CSV
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="md-btn md-btn-primary" onClick={() => setEditModal({ mode: "add" })}>
+            ✏️ Mark / Fix Attendance
+          </button>
+          <button className="md-btn md-btn-export" onClick={handleExport}>
+            ⬇ Export CSV
+          </button>
+        </div>
       </div>
 
       {/* Employee Cards with View Button */}
@@ -455,6 +637,7 @@ function AttendanceTab() {
             <select className="md-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
               <option value="all">All Status</option>
               <option value="present">Present</option>
+              <option value="late">Late</option>
               <option value="absent">Absent</option>
             </select>
           </div>
@@ -469,7 +652,7 @@ function AttendanceTab() {
           <div className="md-table-wrap">
             <table className="md-table">
               <thead>
-                <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Status</th></tr>
+                <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Check-In</th><th>Check-Out</th><th>Status</th><th>Action</th></tr>
               </thead>
               <tbody>
                 {filtered.map((a, i) => (
@@ -478,7 +661,30 @@ function AttendanceTab() {
                     <td style={{ fontWeight: 500 }}>{a.user_name}</td>
                     <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
                     <td>{a.date}</td>
-                    <td><span className={`md-badge ${a.status}`}>{a.status === "present" ? "✓ Present" : "✗ Absent"}</span></td>
+                    <td>{a.login_time || "—"}</td>
+                    <td>{a.logout_time || "—"}</td>
+                    <td>
+                      <span className={`md-badge ${a.status}`}>
+                        {a.status === "present" ? "✓ Present" : a.status === "late" ? "⏰ Late" : "✗ Absent"}
+                      </span>
+                      {a.edited_by_manager && (
+                        <span style={{ marginLeft: 6, fontSize: 11, color: "#94a3b8" }}>(edited)</span>
+                      )}
+                    </td>
+                    <td>
+                      <button
+                        className="md-btn md-btn-secondary md-btn-sm"
+                        onClick={() => setEditModal({
+                          mode: "edit",
+                          employeeId: a.user_id,
+                          employeeName: a.user_name,
+                          date: a.date,
+                          record: a,
+                        })}
+                      >
+                        ✏️ Edit
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -488,7 +694,23 @@ function AttendanceTab() {
       </div>
 
       {selectedEmployee && (
-        <MonthlyAttendanceModal employee={selectedEmployee} onClose={() => setSelectedEmployee(null)} />
+        <MonthlyAttendanceModal
+          employee={selectedEmployee}
+          onClose={() => setSelectedEmployee(null)}
+          onGlobalRefresh={refreshEverything}
+        />
+      )}
+
+      {editModal && (
+        <EditAttendanceModal
+          employees={allEmployees}
+          fixedEmployeeId={editModal.mode === "edit" ? editModal.employeeId : null}
+          fixedEmployeeName={editModal.mode === "edit" ? editModal.employeeName : ""}
+          fixedDate={editModal.mode === "edit" ? editModal.date : null}
+          existingRecord={editModal.mode === "edit" ? editModal.record : null}
+          onClose={() => setEditModal(null)}
+          onSaved={() => { setEditModal(null); refreshEverything(); }}
+        />
       )}
     </div>
   );
@@ -663,7 +885,7 @@ function EmployeeDetailModal({ empId, onClose }) {
           <div className="md-empty"><div className="md-empty-icon">⚠️</div>{msg || "Could not load employee."}</div>
         ) : (
           <>
-            <div style={{ display: "flex", alignItems: "center", gap: 18, marginBottom: 20, paddingBottom: 18, borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 18, marginBottom: 20, paddingBottom: 18, borderBottom: "1px solid #f1f5f9" }}>
               {profile.profile_image ? (
                 <img
                   src={`data:image/jpeg;base64,${profile.profile_image}`}
@@ -940,7 +1162,7 @@ function RegisterEmployeeTab() {
 
         <form onSubmit={handleSubmit}>
           {/* Profile Image */}
-          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24 }}>
             {imagePreview ? (
               <img src={imagePreview} alt="Preview" className="md-profile-avatar" style={{ width: 80, height: 80 }} />
             ) : (
@@ -992,7 +1214,7 @@ function RegisterEmployeeTab() {
             </div>
           </div>
 
-          <div style={{ marginTop: 24, display: "flex", gap: 12, flexWrap: "wrap" }}>
+          <div style={{ marginTop: 24, display: "flex", gap: 12 }}>
             <button type="submit" className="md-btn md-btn-primary" disabled={loading}>
               {loading ? "⏳ Registering…" : "➕ Register Employee"}
             </button>
@@ -1043,7 +1265,7 @@ function ProfileTab() {
       </div>
 
       <div className="md-card" style={{ maxWidth: 700 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9" }}>
           <div className="md-profile-avatar-placeholder">{initials}</div>
           <div>
             <div style={{ fontSize: 20, fontWeight: 700, color: "#0f172a" }}>{profile.name}</div>
@@ -1093,7 +1315,6 @@ const ManagerDashboard = () => {
   const [allEmployees, setAllEmployees] = useState([]);
   const [allAttendance, setAllAttendance] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const fetchAll = useCallback(() => {
     fetch(`${API}/leave/all`, { headers: authHeaders() })
@@ -1110,61 +1331,18 @@ const ManagerDashboard = () => {
 
   useEffect(() => { fetchAll(); }, [active]);
 
-  // Close the mobile drawer automatically if the viewport grows back to desktop
-  useEffect(() => {
-    function handleResize() {
-      if (window.innerWidth > 768) setSidebarOpen(false);
-    }
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
-
   function handleLeaveAction(id, status) {
     fetch(`${API}/leave/update/${id}`, { method: "PUT", headers: authHeaders(), body: JSON.stringify({ status }) })
       .then(() => fetchAll());
   }
 
-  const activeLabel =
-    {
-      dashboard: "Dashboard", leaves: "Leave Requests", attendance: "Team Attendance",
-      workreports: "Work Reports", employeedata: "Employee Data", notifications: "Notifications",
-      register: "Register Employee", profile: "Profile",
-    }[active] || "";
-
   return (
     <div className="md-layout">
-      {/* Mobile-only top bar with logo + hamburger toggle */}
-      <div className="md-mobile-topbar">
-        <img src={LOGO_SRC} alt="Primaria logo" className="md-mobile-topbar-logo" />
-        <span className="md-mobile-topbar-title">{activeLabel}</span>
-        <button
-          className="md-mobile-menu-btn"
-          onClick={() => setSidebarOpen(true)}
-          aria-label="Open menu"
-        >
-          ☰
-        </button>
-      </div>
-
-      {/* Backdrop shown behind the drawer on mobile */}
-      <div
-        className={`md-sidebar-overlay${sidebarOpen ? " md-sidebar-overlay--visible" : ""}`}
-        onClick={() => setSidebarOpen(false)}
-      />
-
-      <Sidebar
-        active={active}
-        setActive={setActive}
-        unreadCount={unreadCount}
-        onLogout={logout}
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
-
+      <Sidebar active={active} setActive={setActive} unreadCount={unreadCount} onLogout={logout} />
       <main className="md-main">
         {active === "dashboard"    && <DashboardTab user={user} leaves={leaves} allEmployees={allEmployees} allAttendance={allAttendance} />}
         {active === "leaves"       && <LeavesTab leaves={leaves} onAction={handleLeaveAction} />}
-        {active === "attendance"   && <AttendanceTab />}
+        {active === "attendance"   && <AttendanceTab allEmployees={allEmployees} onGlobalRefresh={fetchAll} />}
         {active === "workreports"  && <WorkReportsTab />}
         {active === "employeedata" && <EmployeeDataTab allEmployees={allEmployees} />}
         {active === "notifications" && <NotificationsTab onRead={fetchAll} />}
