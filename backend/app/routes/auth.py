@@ -9,6 +9,21 @@ import traceback
 auth_bp = Blueprint("auth", __name__)
 
 
+def _user_payload(user):
+    """Shared shape for the 'user' object returned on login/verify-otp.
+    Includes department/designation so the frontend (AuthContext -> the
+    ticket system's manager/GM checks) has what it needs without a
+    second round-trip."""
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "role": user.role,
+        "department": user.department or "",
+        "designation": user.designation or "",
+    }
+
+
 @auth_bp.route("/login", methods=["POST"])
 def login():
     try:
@@ -69,11 +84,7 @@ def login():
         return jsonify({
             "token": token,
             "role": user.role,
-            "user": {
-                "id": user.id,
-                "name": user.name,
-                "email": user.email
-            }
+            "user": _user_payload(user)
         }), 200
 
     except Exception as e:
@@ -104,11 +115,7 @@ def verify_otp():
         return jsonify({
             "token": token,
             "role": user.role,
-            "user": {
-                "id": user.id,
-                "name": user.name,
-                "email": user.email
-            }
+            "user": _user_payload(user)
         }), 200
 
     except Exception as e:
@@ -220,6 +227,52 @@ def list_employees():
                 "role": u.role,
                 "is_active": u.is_active,
                 "created_at": str(u.created_at) if u.created_at else ""
+            })
+
+        return jsonify({"employees": data}), 200
+
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
+
+# ─────────────────────────────────────────────
+#  DIRECTORY  (lightweight, any authenticated + active user)
+#  This is what populates the ticket "Assign To" dropdown for employees,
+#  who are NOT allowed to call /employees above (that one is
+#  manager/admin only). Only exposes the minimal fields needed to route
+#  a ticket -- no phone, location, or admin-only account fields.
+#
+#  THIS ROUTE WAS MISSING FROM YOUR auth.py -- that was the exact cause
+#  of the 404 on /api/auth/directory and the empty "Specific Employee"
+#  list. Restart Flask after saving this file.
+# ─────────────────────────────────────────────
+
+@auth_bp.route("/directory", methods=["GET"])
+@jwt_required()
+def directory():
+    try:
+        actor_id = int(get_jwt_identity())
+        actor = User.query.get(actor_id)
+
+        if not actor or not actor.is_active:
+            return jsonify({"error": "Unauthorized"}), 403
+
+        employees = (
+            User.query.filter_by(is_active=True)
+            .order_by(User.name.asc())
+            .all()
+        )
+
+        data = []
+        for u in employees:
+            data.append({
+                "id": u.id,
+                "name": u.name,
+                "email": u.email,
+                "role": u.role,
+                "designation": u.designation or "",
+                "department": u.department or "",
             })
 
         return jsonify({"employees": data}), 200

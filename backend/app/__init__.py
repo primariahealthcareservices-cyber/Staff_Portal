@@ -17,25 +17,41 @@ def create_app():
     jwt.init_app(app)
     mail.init_app(app)
 
-    # ── CORS: allow all /api/* from the Vite dev server ──────────────────────
+    # ── CORS: allow Vite dev server, WITH preflight handled correctly ────
     CORS(
         app,
-        resources={r"/api/*": {"origins": "http://localhost:5173"}},
+        resources={r"/api/*": {
+            "origins": [
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://192.168.0.9:5173",
+            ]
+        }},
         supports_credentials=True,
         allow_headers=["Content-Type", "Authorization"],
+        expose_headers=["Content-Disposition"],     # for attachment downloads
         methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        automatic_options=True,                     # let flask-cors answer preflight
     )
 
-    # ── Global OPTIONS handler ────────────────────────────────────────────────
-    # Flask-JWT-Extended rejects OPTIONS preflight requests before CORS headers
-    # are attached, so browsers see a non-2xx response and block the real call.
-    # This before_request hook short-circuits every OPTIONS request with 200 OK
-    # so the preflight always succeeds.
-    @app.before_request
-    def handle_options():
-        if request.method == "OPTIONS":
-            return app.make_default_options_response()
+    # ── JWT error handlers → JSON 401 responses ──────────────────────────
+    @jwt.unauthorized_loader
+    def _missing_token(reason):
+        return jsonify({"error": "Missing or invalid token", "detail": reason}), 401
 
+    @jwt.invalid_token_loader
+    def _invalid_token(reason):
+        return jsonify({"error": "Invalid token", "detail": reason}), 401
+
+    @jwt.expired_token_loader
+    def _expired_token(jwt_header, jwt_payload):
+        return jsonify({"error": "Token has expired. Please log in again."}), 401
+
+    @jwt.revoked_token_loader
+    def _revoked_token(jwt_header, jwt_payload):
+        return jsonify({"error": "Token has been revoked."}), 401
+
+    # ── Register blueprints ─────────────────────────────────────────────
     from app.models import User, Attendance, LeaveRequest, Notification, WorkReport
 
     from app.routes.auth import auth_bp
@@ -44,6 +60,7 @@ def create_app():
     from app.routes.notifications import notifications_bp
     from app.routes.profile import profile_bp
     from app.routes.work_reports import work_reports_bp
+    from app.routes.tickets import tickets_bp
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(attendance_bp, url_prefix="/api/attendance")
@@ -51,8 +68,8 @@ def create_app():
     app.register_blueprint(notifications_bp, url_prefix="/api/notifications")
     app.register_blueprint(profile_bp, url_prefix="/api/profile")
     app.register_blueprint(work_reports_bp, url_prefix="/api/workreports")
+    app.register_blueprint(tickets_bp, url_prefix="/api/tickets")
 
-    # Auto-create tables
     with app.app_context():
         db.create_all()
 

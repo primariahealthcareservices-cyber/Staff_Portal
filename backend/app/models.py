@@ -90,7 +90,9 @@ class Notification(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     message = db.Column(db.Text, nullable=False)
     is_read = db.Column(db.Boolean, default=False)
-
+    related_type = db.Column(db.String(30), nullable=True)     
+    related_id = db.Column(db.Integer, nullable=True)           
+    created_at = db.Column(db.DateTime, server_default=db.func.now())
     user = db.relationship("User", backref="notifications")
 
 
@@ -107,3 +109,104 @@ class WorkReport(db.Model):
     submitted_at = db.Column(db.DateTime, server_default=db.func.now())
 
     user = db.relationship("User", backref="work_reports")
+
+
+class Ticket(db.Model):
+    __tablename__ = "tickets"
+
+    id = db.Column(db.Integer, primary_key=True)
+    ticket_number = db.Column(db.String(20), unique=True, nullable=False)
+    department = db.Column(
+        db.Enum("PCM", "IT", "CareDx", "MedTech", name="ticket_department"),
+        nullable=False,
+    )
+    raised_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    priority = db.Column(
+        db.Enum("low", "medium", "high", "urgent", name="ticket_priority"),
+        nullable=False,
+        default="medium",
+    )
+    description = db.Column(db.Text, nullable=False)
+    due_date = db.Column(db.Date, nullable=False)
+
+    attachment_data = db.Column(db.LargeBinary(length=(2**32) - 1), nullable=True)
+    attachment_filename = db.Column(db.String(255), nullable=True)
+    attachment_mimetype = db.Column(db.String(100), nullable=True)
+
+    status = db.Column(
+        db.Enum(
+            "open", "assigned", "in_progress", "waiting_for_user",
+            "resolved", "closed", name="ticket_status"
+        ),
+        nullable=False,
+        default="open",
+    )
+
+    created_at = db.Column(db.DateTime, server_default=db.func.now())
+    updated_at = db.Column(db.DateTime, server_default=db.func.now(), onupdate=db.func.now())
+    resolved_at = db.Column(db.DateTime, nullable=True)
+    closed_at = db.Column(db.DateTime, nullable=True)
+
+    raised_by = db.relationship("User", foreign_keys=[raised_by_id])
+
+    # Up to 2 people a ticket can be assigned to (replaces the old single assignee_id column)
+    assignees = db.relationship(
+        "TicketAssignee", backref="ticket", cascade="all, delete-orphan",
+        order_by="TicketAssignee.id"
+    )
+
+    comments = db.relationship(
+        "TicketComment", backref="ticket", cascade="all, delete-orphan",
+        order_by="TicketComment.created_at"
+    )
+
+
+class TicketAssignee(db.Model):
+    """One row per person a ticket is assigned to (max 2 enforced in the route)."""
+    __tablename__ = "ticket_assignees"
+
+    id = db.Column(db.Integer, primary_key=True)
+    ticket_id = db.Column(db.Integer, db.ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    assigned_at = db.Column(db.DateTime, server_default=db.func.now())
+
+    user = db.relationship("User")
+
+    __table_args__ = (
+        db.UniqueConstraint("ticket_id", "user_id", name="uq_ticket_assignee"),
+    )
+
+
+class TicketComment(db.Model):
+    __tablename__ = "ticket_comments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    ticket_id = db.Column(db.Integer, db.ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, server_default=db.func.now())
+
+    author = db.relationship("User")
+
+
+class TicketStatusHistory(db.Model):
+    __tablename__ = "ticket_status_history"
+
+    id = db.Column(db.Integer, primary_key=True)
+    ticket_id = db.Column(db.Integer, db.ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False)
+    changed_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    old_status = db.Column(
+        db.Enum(
+            "open", "assigned", "in_progress", "waiting_for_user",
+            "resolved", "closed", name="ticket_status_hist_old"
+        ),
+        nullable=True,
+    )
+    new_status = db.Column(
+        db.Enum(
+            "open", "assigned", "in_progress", "waiting_for_user",
+            "resolved", "closed", name="ticket_status_hist_new"
+        ),
+        nullable=False,
+    )
+    changed_at = db.Column(db.DateTime, server_default=db.func.now())

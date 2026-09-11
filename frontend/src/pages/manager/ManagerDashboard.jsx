@@ -1,5 +1,6 @@
 import { useState, useEffect, useContext, useCallback } from "react";
 import { AuthContext } from "../../context/AuthContext";
+import TicketManagement from "../shared/TicketManagement";
 import "./ManagerDashboard.css";
 
 const API = "http://localhost:5000/api";
@@ -22,26 +23,33 @@ function toHHMM(t) {
 }
 
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
-function Sidebar({ active, setActive, unreadCount, onLogout }) {
+function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
   const links = [
     { key: "dashboard",      label: "Dashboard",        icon: "🏠" },
     { key: "leaves",         label: "Leave Requests",   icon: "📋" },
     { key: "attendance",     label: "Team Attendance",  icon: "📅" },
     { key: "workreports",    label: "Work Reports",     icon: "📊" },
+    { key: "tickets",        label: "Tickets",          icon: "🎫" },
     { key: "employeedata",   label: "Employee Data",    icon: "🗂️" },
     { key: "notifications",  label: "Notifications",    icon: "🔔", badge: unreadCount },
     { key: "register",       label: "Register Employee",icon: "➕" },
     { key: "profile",        label: "Profile",          icon: "👤" },
   ];
 
+  function handleNavClick(key) {
+    setActive(key);
+    onClose();
+  }
+
   return (
-    <div className="md-sidebar">
+    <div className={`md-sidebar${open ? " md-sidebar--open" : ""}`}>
       <div className="md-sidebar-brand">
-        <div className="md-sidebar-brand-icon">🏢</div>
-        <div>
-          <div className="md-sidebar-brand-title">Manager Panel</div>
-          <div className="md-sidebar-brand-sub">Staff Management</div>
+        <img src={LOGO_SRC} alt="Primaria logo" className="md-sidebar-logo" />
+        <div className="md-sidebar-brand-text">
+          <div className="md-sidebar-brand-title">Primaria</div>
+          <div className="md-sidebar-brand-sub">Manager Panel</div>
         </div>
+        <button className="md-sidebar-close-btn" onClick={onClose} aria-label="Close menu">✕</button>
       </div>
 
       <div className="md-sidebar-section">Navigation</div>
@@ -50,7 +58,7 @@ function Sidebar({ active, setActive, unreadCount, onLogout }) {
           <div
             key={l.key}
             className={`md-nav-link${active === l.key ? " active" : ""}`}
-            onClick={() => setActive(l.key)}
+            onClick={() => handleNavClick(l.key)}
           >
             <span className="nav-icon">{l.icon}</span>
             <span style={{ flex: 1 }}>{l.label}</span>
@@ -393,7 +401,7 @@ function EditAttendanceModal({
             )}
           </div>
 
-          <div style={{ marginTop: 20, display: "flex", gap: 10 }}>
+          <div style={{ marginTop: 20, display: "flex", gap: 10, flexWrap: "wrap" }}>
             <button type="submit" className="md-btn md-btn-primary" disabled={saving}>
               {saving ? "⏳ Saving…" : "💾 Save Attendance"}
             </button>
@@ -447,7 +455,7 @@ function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
           <button className="md-modal-close" onClick={onClose}>×</button>
         </div>
 
-        <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+        <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
           <input
             type="month"
             className="md-select"
@@ -575,7 +583,7 @@ function AttendanceTab({ allEmployees, onGlobalRefresh }) {
           <h2 className="md-page-title">Team Attendance</h2>
           <p className="md-page-subtitle">{records.length} total records</p>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="md-btn md-btn-primary" onClick={() => setEditModal({ mode: "add" })}>
             ✏️ Mark / Fix Attendance
           </button>
@@ -885,7 +893,7 @@ function EmployeeDetailModal({ empId, onClose }) {
           <div className="md-empty"><div className="md-empty-icon">⚠️</div>{msg || "Could not load employee."}</div>
         ) : (
           <>
-            <div style={{ display: "flex", alignItems: "center", gap: 18, marginBottom: 20, paddingBottom: 18, borderBottom: "1px solid #f1f5f9" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 18, marginBottom: 20, paddingBottom: 18, borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
               {profile.profile_image ? (
                 <img
                   src={`data:image/jpeg;base64,${profile.profile_image}`}
@@ -1162,7 +1170,7 @@ function RegisterEmployeeTab() {
 
         <form onSubmit={handleSubmit}>
           {/* Profile Image */}
-          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 24, flexWrap: "wrap" }}>
             {imagePreview ? (
               <img src={imagePreview} alt="Preview" className="md-profile-avatar" style={{ width: 80, height: 80 }} />
             ) : (
@@ -1214,7 +1222,7 @@ function RegisterEmployeeTab() {
             </div>
           </div>
 
-          <div style={{ marginTop: 24, display: "flex", gap: 12 }}>
+          <div style={{ marginTop: 24, display: "flex", gap: 12, flexWrap: "wrap" }}>
             <button type="submit" className="md-btn md-btn-primary" disabled={loading}>
               {loading ? "⏳ Registering…" : "➕ Register Employee"}
             </button>
@@ -1265,7 +1273,7 @@ function ProfileTab() {
       </div>
 
       <div className="md-card" style={{ maxWidth: 700 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 28, paddingBottom: 20, borderBottom: "1px solid #f1f5f9", flexWrap: "wrap" }}>
           <div className="md-profile-avatar-placeholder">{initials}</div>
           <div>
             <div style={{ fontSize: 20, fontWeight: 700, color: "#0f172a" }}>{profile.name}</div>
@@ -1315,6 +1323,7 @@ const ManagerDashboard = () => {
   const [allEmployees, setAllEmployees] = useState([]);
   const [allAttendance, setAllAttendance] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const fetchAll = useCallback(() => {
     fetch(`${API}/leave/all`, { headers: authHeaders() })
@@ -1331,19 +1340,63 @@ const ManagerDashboard = () => {
 
   useEffect(() => { fetchAll(); }, [active]);
 
+  // Close the mobile drawer automatically if the viewport grows back to desktop
+  useEffect(() => {
+    function handleResize() {
+      if (window.innerWidth > 768) setSidebarOpen(false);
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
   function handleLeaveAction(id, status) {
     fetch(`${API}/leave/update/${id}`, { method: "PUT", headers: authHeaders(), body: JSON.stringify({ status }) })
       .then(() => fetchAll());
   }
 
+  const activeLabel =
+    {
+      dashboard: "Dashboard", leaves: "Leave Requests", attendance: "Team Attendance",
+      workreports: "Work Reports", tickets: "Tickets", employeedata: "Employee Data", notifications: "Notifications",
+      register: "Register Employee", profile: "Profile",
+    }[active] || "";
+
   return (
     <div className="md-layout">
-      <Sidebar active={active} setActive={setActive} unreadCount={unreadCount} onLogout={logout} />
+      {/* Mobile-only top bar with logo + hamburger toggle */}
+      <div className="md-mobile-topbar">
+        <img src={LOGO_SRC} alt="Primaria logo" className="md-mobile-topbar-logo" />
+        <span className="md-mobile-topbar-title">{activeLabel}</span>
+        <button
+          className="md-mobile-menu-btn"
+          onClick={() => setSidebarOpen(true)}
+          aria-label="Open menu"
+        >
+          ☰
+        </button>
+      </div>
+
+      {/* Backdrop shown behind the drawer on mobile */}
+      <div
+        className={`md-sidebar-overlay${sidebarOpen ? " md-sidebar-overlay--visible" : ""}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+
+      <Sidebar
+        active={active}
+        setActive={setActive}
+        unreadCount={unreadCount}
+        onLogout={logout}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
+
       <main className="md-main">
         {active === "dashboard"    && <DashboardTab user={user} leaves={leaves} allEmployees={allEmployees} allAttendance={allAttendance} />}
         {active === "leaves"       && <LeavesTab leaves={leaves} onAction={handleLeaveAction} />}
         {active === "attendance"   && <AttendanceTab allEmployees={allEmployees} onGlobalRefresh={fetchAll} />}
         {active === "workreports"  && <WorkReportsTab />}
+        {active === "tickets"      && <TicketManagement user={user} allEmployees={allEmployees} />}
         {active === "employeedata" && <EmployeeDataTab allEmployees={allEmployees} />}
         {active === "notifications" && <NotificationsTab onRead={fetchAll} />}
         {active === "register"     && <RegisterEmployeeTab />}

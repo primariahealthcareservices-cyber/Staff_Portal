@@ -1,0 +1,635 @@
+/* ═══════════════════════════════════════════════════════════════
+   TicketManagement.css
+   Self-contained design tokens (tk- prefix) so this component can be
+   embedded in the Employee, Manager, or Admin dashboard unchanged.
+   ═══════════════════════════════════════════════════════════════ */
+
+.tk-root {
+  --tk-ink:          #0c1526;
+  --tk-accent:       #4f46e5;
+  --tk-accent-dark:  #4338ca;
+  --tk-accent-soft:  #eef0fe;
+
+  --tk-blue:         #2563eb;
+  --tk-blue-soft:    #e8f0fe;
+  --tk-teal:         #0d9488;
+  --tk-teal-soft:    #e3f7f4;
+  --tk-amber:        #b45309;
+  --tk-amber-soft:   #fef3e2;
+  --tk-rose:         #e11d48;
+  --tk-rose-soft:    #fde8ec;
+  --tk-violet:       #7c3aed;
+  --tk-violet-soft:  #f1ecfd;
+  --tk-gray:         #667085;
+  --tk-gray-soft:    #f1f5f9;
+
+  --tk-surface:      #ffffff;
+  --tk-border:       #e5e9f1;
+  --tk-border-soft:  #eef1f6;
+  --tk-text:         #172033;
+  --tk-text-muted:   #667085;
+  --tk-text-faint:   #98a2b3;
+
+  --tk-radius-sm:    6px;
+  --tk-radius:       10px;
+  --tk-radius-lg:    14px;
+  --tk-shadow-sm:    0 1px 2px rgba(15, 23, 42, 0.06);
+  --tk-shadow-lg:    0 12px 32px rgba(15, 23, 42, 0.14);
+
+  color: var(--tk-text);
+}
+
+.tk-root * { box-sizing: border-box; }
+
+/* ── Header / tabs ── */
+.tk-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.tk-title { margin: 0 0 4px; font-size: 21px; font-weight: 700; color: var(--tk-text); }
+.tk-subtitle { margin: 0; font-size: 13px; color: var(--tk-text-muted); }
+
+.tk-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--tk-border);
+  padding-bottom: 0;
+}
+
+.tk-tab {
+  padding: 9px 16px;
+  border: none;
+  background: transparent;
+  color: var(--tk-text-muted);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}
+
+.tk-tab:hover { color: var(--tk-text); }
+.tk-tab.active { color: var(--tk-accent); border-bottom-color: var(--tk-accent); }
+
+/* ── Stat cards ── */
+.tk-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.tk-stat-card {
+  background: var(--tk-surface);
+  border: 1px solid var(--tk-border-soft);
+  border-radius: var(--tk-radius-lg);
+  box-shadow: var(--tk-shadow-sm);
+  padding: 16px;
+  text-align: center;
+}
+
+.tk-stat-num { font-size: 25px; font-weight: 700; line-height: 1; margin-bottom: 4px; }
+.tk-stat-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tk-text-muted); }
+
+/* ── Card ── */
+.tk-card {
+  background: var(--tk-surface);
+  border: 1px solid var(--tk-border-soft);
+  border-radius: var(--tk-radius-lg);
+  box-shadow: var(--tk-shadow-sm);
+  padding: 20px 22px;
+  margin-bottom: 18px;
+}
+
+.tk-card-title { font-size: 14.5px; font-weight: 700; margin: 0 0 16px; color: var(--tk-text); }
+
+/* ── Form ── */
+.tk-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.tk-form-group { display: flex; flex-direction: column; gap: 6px; }
+.tk-form-group.full { grid-column: 1 / -1; }
+
+.tk-label { font-size: 12.5px; font-weight: 600; color: var(--tk-text-muted); }
+
+.tk-input, .tk-select, .tk-textarea {
+  padding: 9px 12px;
+  border: 1px solid var(--tk-border);
+  border-radius: var(--tk-radius-sm);
+  font-size: 13.5px;
+  outline: none;
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--tk-text);
+  background: var(--tk-surface);
+  transition: border-color 0.15s, box-shadow 0.15s;
+  font-family: inherit;
+}
+.tk-input:focus, .tk-select:focus, .tk-textarea:focus {
+  border-color: var(--tk-accent);
+  box-shadow: 0 0 0 3px var(--tk-accent-soft);
+}
+.tk-textarea { resize: vertical; min-height: 90px; }
+
+.tk-dept-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 10px;
+}
+
+.tk-dept-btn {
+  padding: 12px 10px;
+  border: 1.5px solid var(--tk-border);
+  border-radius: var(--tk-radius);
+  background: var(--tk-surface);
+  color: var(--tk-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.tk-dept-btn:hover { border-color: var(--tk-accent); }
+.tk-dept-btn.active { border-color: var(--tk-accent); background: var(--tk-accent-soft); color: var(--tk-accent-dark); }
+
+.tk-dropzone {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  border: 2px dashed var(--tk-border);
+  border-radius: var(--tk-radius-sm);
+  background: #fafbfc;
+}
+
+.tk-file-name { font-size: 13px; color: var(--tk-text); word-break: break-all; }
+.tk-file-placeholder { font-size: 13px; color: var(--tk-text-faint); }
+
+/* ── Buttons ── */
+.tk-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 18px;
+  border-radius: var(--tk-radius-sm);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: none;
+  transition: background 0.15s, transform 0.1s;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.tk-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.tk-btn-primary { background: var(--tk-accent); color: #fff; box-shadow: 0 1px 2px rgba(79, 70, 229, 0.3); }
+.tk-btn-primary:hover:not(:disabled) { background: var(--tk-accent-dark); }
+
+.tk-btn-secondary { background: var(--tk-surface); color: var(--tk-text); border: 1px solid var(--tk-border); }
+.tk-btn-secondary:hover:not(:disabled) { background: #f6f8fb; border-color: #c9d1e0; }
+
+.tk-btn-sm { padding: 5px 12px; font-size: 12px; border-radius: 6px; }
+
+/* ── Toolbar / filters ── */
+.tk-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.tk-filter-group { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.tk-filter-btn {
+  padding: 6px 14px;
+  border-radius: 20px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--tk-border);
+  background: var(--tk-surface);
+  color: var(--tk-text-muted);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.tk-filter-btn.active, .tk-filter-btn:hover { background: var(--tk-accent); color: #fff; border-color: var(--tk-accent); }
+
+.tk-search-input {
+  padding: 8px 14px;
+  border: 1px solid var(--tk-border);
+  border-radius: var(--tk-radius-sm);
+  font-size: 13.5px;
+  outline: none;
+  min-width: 220px;
+  max-width: 100%;
+  background: var(--tk-surface);
+  color: var(--tk-text);
+}
+.tk-search-input:focus { border-color: var(--tk-accent); box-shadow: 0 0 0 3px var(--tk-accent-soft); }
+
+/* ── Table ── */
+.tk-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.tk-table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 640px; }
+
+.tk-table th {
+  text-align: left;
+  padding: 10px 12px;
+  background: #f8fafc;
+  color: var(--tk-text-muted);
+  border-bottom: 1px solid var(--tk-border);
+  font-weight: 600;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.tk-table td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--tk-border-soft);
+  color: var(--tk-text);
+  vertical-align: middle;
+}
+
+.tk-table tbody tr:hover { background: #f8fafc; cursor: pointer; }
+.tk-table tbody tr:last-child td { border-bottom: none; }
+
+.tk-id { font-family: ui-monospace, "SF Mono", monospace; font-size: 12px; color: var(--tk-text-faint); }
+
+/* ── Badges ── */
+.tk-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 11px; border-radius: 20px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+.tk-badge.status-open              { background: var(--tk-blue-soft); color: var(--tk-blue); }
+.tk-badge.status-assigned          { background: var(--tk-violet-soft); color: var(--tk-violet); }
+.tk-badge.status-in_progress       { background: var(--tk-amber-soft); color: var(--tk-amber); }
+.tk-badge.status-waiting_for_user  { background: #fdf2c8; color: #92700e; }
+.tk-badge.status-resolved          { background: var(--tk-teal-soft); color: var(--tk-teal); }
+.tk-badge.status-closed            { background: var(--tk-gray-soft); color: var(--tk-gray); }
+
+.tk-badge.priority-low     { background: var(--tk-gray-soft); color: var(--tk-gray); }
+.tk-badge.priority-medium  { background: var(--tk-blue-soft); color: var(--tk-blue); }
+.tk-badge.priority-high    { background: var(--tk-amber-soft); color: var(--tk-amber); }
+.tk-badge.priority-urgent  { background: var(--tk-rose-soft); color: var(--tk-rose); }
+
+/* ── Empty / loading ── */
+.tk-empty { text-align: center; padding: 40px 0; color: var(--tk-text-faint); font-size: 13.5px; }
+.tk-empty-icon { font-size: 34px; margin-bottom: 8px; }
+.tk-loading { display: flex; align-items: center; gap: 10px; color: var(--tk-text-muted); font-size: 13.5px; padding: 20px 0; }
+
+.tk-alert { padding: 10px 14px; border-radius: var(--tk-radius-sm); font-size: 13px; margin-bottom: 14px; font-weight: 500; }
+.tk-alert-success { background: var(--tk-teal-soft); color: var(--tk-teal); }
+.tk-alert-error { background: var(--tk-rose-soft); color: var(--tk-rose); }
+
+/* ── Modal ── */
+.tk-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 14, 26, 0.5);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.tk-modal {
+  background: var(--tk-surface);
+  border-radius: var(--tk-radius-lg);
+  padding: 26px;
+  max-width: 640px;
+  width: 100%;
+  max-height: 88vh;
+  overflow-y: auto;
+  box-shadow: var(--tk-shadow-lg);
+}
+
+.tk-modal-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; gap: 10px; }
+.tk-modal-close { background: none; border: none; font-size: 22px; cursor: pointer; color: var(--tk-text-muted); line-height: 1; padding: 0; }
+
+.tk-detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 18px; }
+
+.tk-detail-item {
+  background: #f8fafc;
+  border: 1px solid var(--tk-border-soft);
+  border-radius: var(--tk-radius-sm);
+  padding: 10px 12px;
+}
+
+.tk-detail-label { font-size: 10.5px; color: var(--tk-text-faint); text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700; margin-bottom: 3px; }
+.tk-detail-value { font-size: 13.5px; color: var(--tk-text); font-weight: 600; word-break: break-word; }
+
+.tk-desc-box {
+  background: #f8fafc;
+  border: 1px solid var(--tk-border-soft);
+  border-radius: var(--tk-radius-sm);
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--tk-text);
+  margin-bottom: 18px;
+  white-space: pre-wrap;
+}
+
+.tk-attachment-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--tk-accent);
+  font-weight: 600;
+  text-decoration: none;
+  margin-bottom: 18px;
+}
+.tk-attachment-link:hover { text-decoration: underline; }
+
+.tk-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px;
+  background: #f8fafc;
+  border-radius: var(--tk-radius);
+  margin-bottom: 18px;
+}
+
+.tk-comments { margin-bottom: 14px; }
+.tk-comment {
+  padding: 10px 12px;
+  border-radius: var(--tk-radius-sm);
+  background: #f8fafc;
+  border: 1px solid var(--tk-border-soft);
+  margin-bottom: 8px;
+}
+.tk-comment-meta { font-size: 11.5px; color: var(--tk-text-faint); margin-bottom: 4px; font-weight: 600; }
+.tk-comment-text { font-size: 13.5px; color: var(--tk-text); white-space: pre-wrap; }
+
+.tk-comment-form { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.tk-comment-form .tk-textarea { min-height: 60px; flex: 1; min-width: 200px; }
+
+/* ════════════════════════════════════════════════════════════════
+   RESPONSIVE
+   ════════════════════════════════════════════════════════════════ */
+
+@media (max-width: 768px) {
+  .tk-form-grid { grid-template-columns: 1fr; }
+  .tk-stats { grid-template-columns: 1fr 1fr; }
+  .tk-detail-grid { grid-template-columns: 1fr; }
+  .tk-toolbar { flex-direction: column; align-items: stretch; }
+  .tk-search-input { min-width: 0; width: 100%; }
+  .tk-header { flex-direction: column; align-items: stretch; }
+  .tk-modal { padding: 18px; }
+}
+
+@media (max-width: 480px) {
+  .tk-stats { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tk-stat-num { font-size: 20px; }
+  .tk-dept-grid { grid-template-columns: 1fr 1fr; }
+}
+
+.tk-employee-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.tk-employee-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.tk-employee-check.checked {
+  background: #eef2ff;
+}
+.tk-employee-check.disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* ═══════════════════════════════════════════════════════════════
+   MODAL OVERLAY (shared by detail modal + success popup)
+   ═══════════════════════════════════════════════════════════════ */
+.tk-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  padding: 20px;
+  animation: tkFadeIn 0.18s ease-out;
+}
+
+@keyframes tkFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes tkPopIn {
+  0%   { opacity: 0; transform: scale(0.92) translateY(12px); }
+  60%  { opacity: 1; transform: scale(1.01) translateY(0); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes tkCheckPop {
+  0%   { transform: scale(0); opacity: 0; }
+  50%  { transform: scale(1.15); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   SUCCESS POPUP
+   ═══════════════════════════════════════════════════════════════ */
+.tk-success-modal {
+  position: relative;
+  background: #ffffff;
+  border-radius: 18px;
+  padding: 40px 32px 28px;
+  width: min(460px, 92vw);
+  text-align: center;
+  box-shadow:
+    0 24px 60px rgba(15, 23, 42, 0.25),
+    0 4px 12px rgba(15, 23, 42, 0.08);
+  animation: tkPopIn 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+  overflow: hidden;
+}
+
+/* Top green accent bar */
+.tk-success-modal::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 5px;
+  background: linear-gradient(90deg, #16a34a 0%, #22c55e 50%, #4ade80 100%);
+}
+
+/* Green check circle */
+.tk-success-icon {
+  width: 76px;
+  height: 76px;
+  margin: 0 auto 18px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%);
+  color: #ffffff;
+  font-size: 42px;
+  font-weight: 700;
+  line-height: 76px;
+  box-shadow:
+    0 10px 24px rgba(22, 163, 74, 0.35),
+    0 0 0 8px rgba(34, 197, 94, 0.12);
+  animation: tkCheckPop 0.45s 0.1s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+.tk-success-title {
+  margin: 0 0 8px;
+  font-size: 21px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.2px;
+}
+
+.tk-success-text {
+  margin: 0 0 14px;
+  font-size: 14.5px;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.tk-success-id {
+  display: inline-block;
+  margin: 0 0 14px;
+  padding: 8px 18px;
+  background: #f0fdf4;
+  border: 1px dashed #86efac;
+  border-radius: 10px;
+  font-size: 14.5px;
+  color: #166534;
+}
+.tk-success-id strong {
+  color: #15803d;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+}
+
+.tk-success-hint {
+  margin: 0 0 24px;
+  font-size: 13px;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+
+.tk-success-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+.tk-success-actions .tk-btn {
+  min-width: 130px;
+  padding: 11px 20px;
+  font-size: 14px;
+  border-radius: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.tk-success-actions .tk-btn:active {
+  transform: translateY(1px) scale(0.98);
+}
+
+/* Make sure the green View Ticket button pops */
+.tk-success-actions .tk-btn-primary {
+  background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+  color: #fff;
+  border: none;
+  box-shadow: 0 6px 16px rgba(109, 40, 217, 0.35);
+}
+.tk-success-actions .tk-btn-primary:hover {
+  box-shadow: 0 10px 22px rgba(109, 40, 217, 0.45);
+  transform: translateY(-1px);
+}
+.tk-success-actions .tk-btn-secondary {
+  background: #fff;
+  color: #334155;
+  border: 1.5px solid #cbd5e1;
+}
+.tk-success-actions .tk-btn-secondary:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   TOAST (bottom-right confirmation)
+   ═══════════════════════════════════════════════════════════════ */
+.tk-toast {
+  position: fixed;
+  bottom: 26px;
+  right: 26px;
+  background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+  color: #fff;
+  padding: 14px 22px;
+  border-radius: 12px;
+  font-size: 14.5px;
+  font-weight: 600;
+  box-shadow: 0 12px 30px rgba(22, 163, 74, 0.35);
+  z-index: 10000;
+  animation: tkToastIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes tkToastIn {
+  from { opacity: 0; transform: translateY(20px) scale(0.95); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   STAT CARDS — 6-column grid (Department Inbox only)
+   ═══════════════════════════════════════════════════════════════ */
+.tk-stats.tk-stats-six {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
+}
+@media (max-width: 1200px) {
+  .tk-stats.tk-stats-six { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 700px) {
+  .tk-stats.tk-stats-six { grid-template-columns: repeat(2, 1fr); }
+}
+
+.tk-stat-card {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 16px;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.tk-stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
+}
+.tk-stat-card-accent {
+  border: 2px solid #16a34a;
+  background: #f0fdf4;
+}
+.tk-stat-num {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.tk-stat-label {
+  font-size: 12.5px;
+  color: #64748b;
+  margin-top: 4px;
+  font-weight: 500;
+}

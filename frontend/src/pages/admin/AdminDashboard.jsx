@@ -1,5 +1,6 @@
 import { useState, useEffect, useContext, useCallback } from "react";
 import { AuthContext } from "../../context/AuthContext";
+import TicketManagement from "../shared/TicketManagement";
 import "./AdminDashboard.css";
 
 const API = "http://localhost:5000/api";
@@ -18,6 +19,7 @@ function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
     { key: "leaves",       label: "Leave Requests",    icon: "📋" },
     { key: "attendance",   label: "All Attendance",    icon: "📅" },
     { key: "workreports",  label: "Work Reports",      icon: "📊" },
+    { key: "tickets",      label: "Tickets",           icon: "🎫" },
     { key: "register",     label: "Register Employee", icon: "➕" },
     { key: "notifications",label: "Notifications",     icon: "🔔", badge: unreadCount },
     { key: "profile",      label: "Profile",           icon: "👤" },
@@ -1134,7 +1136,7 @@ const AdminDashboard = () => {
   const activeLabel =
     {
       dashboard: "Dashboard", users: "User Management", leaves: "Leave Requests",
-      attendance: "All Attendance", workreports: "Work Reports", register: "Register Employee",
+      attendance: "All Attendance", workreports: "Work Reports", tickets: "Tickets", register: "Register Employee",
       notifications: "Notifications", profile: "Profile",
     }[active] || "";
 
@@ -1174,6 +1176,7 @@ const AdminDashboard = () => {
         {active === "leaves"        && <LeavesTab leaves={leaves} onAction={handleLeaveAction} />}
         {active === "attendance"    && <AttendanceTab attendance={attendance} />}
         {active === "workreports"   && <WorkReportsTab />}
+        {active === "tickets"       && <TicketManagement user={user} allEmployees={allUsers} />}
         {active === "register"      && <RegisterEmployeeTab />}
         {active === "notifications" && <NotificationsTab onRead={fetchAll} />}
         {active === "profile"       && <ProfileTab />}

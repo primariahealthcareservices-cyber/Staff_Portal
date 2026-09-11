@@ -2,7 +2,7 @@ import { useState, useEffect, useContext, useRef } from "react";
 import { AuthContext } from "../../context/AuthContext";
 import MyAttendance from "./MyAttendance";
 import WorkReport from "./WorkReport";
-import EmployeeRules from "./EmployeeRules";  
+import TicketManagement from "../shared/TicketManagement";
 import "./EmployeeDashboard.css";
 
 const API = "http://localhost:5000/api";
@@ -80,7 +80,7 @@ function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
     { key: "attendance",    label: "My Attendance",  icon: "📅" },
     { key: "leave",         label: "Leave Request",  icon: "📝" },
     { key: "workreports",   label: "Work Reports",   icon: "📊" },
-    { key: "employeerules",   label: "Terms & Conditions",   icon: "📄" },
+    { key: "tickets",       label: "Tickets",        icon: "🎫" },
     { key: "profile",       label: "Profile",        icon: "👤" },
     {
       key: "notifications",
@@ -1032,6 +1032,7 @@ const EmployeeDashboard = () => {
   const [active, setActive] = useState("dashboard");
   const [unreadCount, setUnreadCount] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [allEmployees, setAllEmployees] = useState([]);
 
   function fetchUnread() {
     fetch(`${API}/notifications/my`, { headers: authHeaders() })
@@ -1043,6 +1044,17 @@ const EmployeeDashboard = () => {
 
   useEffect(() => { fetchUnread(); }, [active]);
 
+  // Directory used by the ticket "assign to" dropdown (department + designation per person).
+  // NOTE: this MUST hit /auth/directory (any authenticated + active user), not /auth/employees
+  // (manager/admin only) — that mismatch was the bug: a plain employee's call to /auth/employees
+  // returned a silent 403, allEmployees stayed empty, and the "Assign To" dropdown only ever
+  // showed the "whole department" option.
+  useEffect(() => {
+    fetch(`${API}/auth/directory`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => setAllEmployees(d.employees || []));
+  }, []);
+
   // Close the mobile drawer automatically if the viewport grows back to desktop
   useEffect(() => {
     function handleResize() {
@@ -1053,8 +1065,8 @@ const EmployeeDashboard = () => {
   }, []);
 
   const activeLabel =
-    { dashboard: "Dashboard", attendance: "My Attendance", leave: "Leave Request",employeerules: "Terms & Conditions",
-      workreports: "Work Reports", profile: "Profile", notifications: "Notifications" }[active] || "";
+    { dashboard: "Dashboard", attendance: "My Attendance", leave: "Leave Request",
+      workreports: "Work Reports", tickets: "Tickets", profile: "Profile", notifications: "Notifications" }[active] || "";
 
   return (
     <div className="dashboard-layout">
@@ -1091,7 +1103,7 @@ const EmployeeDashboard = () => {
         {active === "attendance"    && <MyAttendance />}
         {active === "leave"         && <LeaveTab />}
         {active === "workreports"   && <WorkReport />}
-        {active === "employeerules" && <EmployeeRules />}
+        {active === "tickets"       && <TicketManagement user={user} allEmployees={allEmployees} />}
         {active === "profile"       && <ProfileTab />}
         {active === "notifications" && <NotificationsTab onRead={fetchUnread} />}
       </main>
