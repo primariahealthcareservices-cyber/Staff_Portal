@@ -26,6 +26,7 @@ function toHHMM(t) {
 function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
   const links = [
     { key: "dashboard",      label: "Dashboard",        icon: "🏠" },
+    { key: "users",          label: "User Management",  icon: "👥" },
     { key: "leaves",         label: "Leave Requests",   icon: "📋" },
     { key: "attendance",     label: "Team Attendance",  icon: "📅" },
     { key: "workreports",    label: "Work Reports",     icon: "📊" },
@@ -192,6 +193,142 @@ function DashboardTab({ user, leaves, allEmployees, allAttendance }) {
                     <td style={{ fontWeight: 500 }}>{a.user_name}</td>
                     <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
                     <td><span className={`md-badge ${a.status}`}>{a.status === "present" ? "✓ Present" : "✗ Absent"}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── User Management Tab ──────────────────────────────────────────────────────
+// Mirrors Admin's User Management, with one deliberate difference: the backend
+// route PUT /api/auth/users/<id>/role is restricted to actor.role === "admin"
+// (see auth.py:change_role), so a manager calling it gets a 403. Rather than
+// show a control that will always fail, role is rendered as a read-only badge
+// here. Activate/Deactivate (PUT /api/auth/users/<id>/toggle-active) IS allowed
+// for managers in the backend, so that action stays fully functional.
+function UserManagementTab({ allUsers, onRefresh }) {
+  const [search, setSearch]       = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [msg, setMsg] = useState({ text: "", ok: true });
+
+  const filtered = allUsers.filter((u) => {
+    const matchSearch = u.name?.toLowerCase().includes(search.toLowerCase()) ||
+                        u.email?.toLowerCase().includes(search.toLowerCase()) ||
+                        u.department?.toLowerCase().includes(search.toLowerCase());
+    const matchRole   = roleFilter === "all" || u.role === roleFilter;
+    const matchStatus = statusFilter === "all"
+      || (statusFilter === "active" && u.is_active)
+      || (statusFilter === "inactive" && !u.is_active);
+    return matchSearch && matchRole && matchStatus;
+  });
+
+  async function toggleActive(userId, currentState) {
+    try {
+      const res = await fetch(`${API}/auth/users/${userId}/toggle-active`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ is_active: !currentState }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed");
+      setMsg({ text: `User ${!currentState ? "activated" : "deactivated"} successfully.`, ok: true });
+      onRefresh();
+    } catch (err) {
+      setMsg({ text: err.message, ok: false });
+    }
+  }
+
+  return (
+    <div>
+      <div className="md-page-header">
+        <div>
+          <h2 className="md-page-title">User Management</h2>
+          <p className="md-page-subtitle">{allUsers.length} total users in the system</p>
+        </div>
+      </div>
+
+      {msg.text && (
+        <div className={`md-alert ${msg.ok ? "md-alert-success" : "md-alert-error"}`}
+          style={{ marginBottom: 16 }}>
+          {msg.text}
+        </div>
+      )}
+
+      <div className="md-card">
+        <div className="md-toolbar">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              className="md-search-input"
+              placeholder="Search name, email, department…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <select className="md-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+              <option value="all">All Roles</option>
+              <option value="employee">Employee</option>
+              <option value="manager">Manager</option>
+              <option value="admin">Admin</option>
+            </select>
+            <select className="md-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All Status</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+          <div style={{ fontSize: 13, color: "#64748b" }}>{filtered.length} users</div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="md-empty"><div className="md-empty-icon">👤</div>No users match your filters.</div>
+        ) : (
+          <div className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Department</th>
+                  <th>Designation</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((u, i) => (
+                  <tr key={u.id}>
+                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
+                    <td>
+                      <div style={{ fontWeight: 500 }}>{u.name}</div>
+                      <div style={{ fontSize: 11, color: "#94a3b8" }}>ID #{u.id}</div>
+                    </td>
+                    <td style={{ color: "#64748b", fontSize: 13 }}>{u.email}</td>
+                    <td>{u.department || <span style={{ color: "#94a3b8" }}>—</span>}</td>
+                    <td style={{ fontSize: 13 }}>{u.designation || <span style={{ color: "#94a3b8" }}>—</span>}</td>
+                    <td>
+                      {/* Read-only: role changes are admin-only on the backend (auth.py:change_role) */}
+                      <span className={`md-badge ${u.role}`}>{u.role}</span>
+                    </td>
+                    <td>
+                      <span className={`md-badge ${u.is_active ? "active" : "inactive"}`}>
+                        {u.is_active ? "Active" : "Inactive"}
+                      </span>
+                    </td>
+                    <td>
+                      <button
+                        className={`md-btn md-btn-sm ${u.is_active ? "md-btn-danger" : "md-btn-success"}`}
+                        onClick={() => toggleActive(u.id, u.is_active)}
+                      >
+                        {u.is_active ? "Deactivate" : "Activate"}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1356,7 +1493,7 @@ const ManagerDashboard = () => {
 
   const activeLabel =
     {
-      dashboard: "Dashboard", leaves: "Leave Requests", attendance: "Team Attendance",
+      dashboard: "Dashboard", users: "User Management", leaves: "Leave Requests", attendance: "Team Attendance",
       workreports: "Work Reports", tickets: "Tickets", employeedata: "Employee Data", notifications: "Notifications",
       register: "Register Employee", profile: "Profile",
     }[active] || "";
@@ -1393,6 +1530,7 @@ const ManagerDashboard = () => {
 
       <main className="md-main">
         {active === "dashboard"    && <DashboardTab user={user} leaves={leaves} allEmployees={allEmployees} allAttendance={allAttendance} />}
+        {active === "users"        && <UserManagementTab allUsers={allEmployees} onRefresh={fetchAll} />}
         {active === "leaves"       && <LeavesTab leaves={leaves} onAction={handleLeaveAction} />}
         {active === "attendance"   && <AttendanceTab allEmployees={allEmployees} onGlobalRefresh={fetchAll} />}
         {active === "workreports"  && <WorkReportsTab />}

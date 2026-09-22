@@ -282,7 +282,21 @@ def directory():
         return jsonify({"error": str(e)}), 500
 
 
-@auth_bp.route("/users/<int:user_id>/toggle-active", methods=["PUT", "OPTIONS"])
+# ─────────────────────────────────────────────
+#  NOTE: "OPTIONS" was intentionally removed from these two routes'
+#  methods lists below. Declaring OPTIONS explicitly disables Flask's
+#  automatic CORS preflight handling for that route, which means the
+#  browser's preflight request gets routed through @jwt_required() too.
+#  A preflight never carries the Authorization header, so it was being
+#  rejected with 401 -- and the browser then blocked the real PUT
+#  request entirely, surfacing as a CORS error in the console even
+#  though CORS() in app/__init__.py was configured correctly.
+#  Flask-CORS's automatic_options=True (already set in create_app)
+#  now handles preflight for these routes as it does for every other
+#  route in this file.
+# ─────────────────────────────────────────────
+
+@auth_bp.route("/users/<int:user_id>/toggle-active", methods=["PUT"])
 @jwt_required()
 def toggle_active(user_id):
     try:
@@ -315,7 +329,7 @@ def toggle_active(user_id):
         return jsonify({"error": str(e)}), 500
 
 
-@auth_bp.route("/users/<int:user_id>/role", methods=["PUT", "OPTIONS"])
+@auth_bp.route("/users/<int:user_id>/role", methods=["PUT"])
 @jwt_required()
 def change_role(user_id):
     try:

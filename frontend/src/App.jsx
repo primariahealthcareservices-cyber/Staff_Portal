@@ -1,4 +1,6 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
+import { ToastContainer } from "react-toastify";
+import "react-toastify/dist/ReactToastify.css";
 import Login from "./pages/Login";
 
 import { AuthProvider } from "./context/AuthContext";
@@ -12,6 +14,7 @@ function App() {
   return (
     <Router>
       <AuthProvider>
+        <ToastContainer position="top-right" autoClose={4000} />
         <Routes>
 
           <Route path="/login" element={<Login />} />
