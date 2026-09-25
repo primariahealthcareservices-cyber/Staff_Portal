@@ -550,6 +550,67 @@ function EditAttendanceModal({
   );
 }
 
+// ─── Monthly attendance stats — ported from employee/MyAttendance.jsx ────────
+// Kept in lockstep with computeMonthStats/getDayInfo there so the Manager's
+// "View Monthly" numbers for an employee always match what that employee sees
+// on their own "My Attendance" page. Key behavior: a weekday with no
+// attendance row at all counts as Absent (not skipped), and Sundays plus
+// future dates are excluded from every total.
+function getDaysInMonthMD(year, month) {
+  // month is 0-indexed here, matching JS Date conventions
+  return new Date(year, month + 1, 0).getDate();
+}
+
+function padMD(n) {
+  return String(n).padStart(2, "0");
+}
+
+function dateKeyMD(year, month, day) {
+  return `${year}-${padMD(month + 1)}-${padMD(day)}`;
+}
+
+function isSameYMDMD(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function getDayInfoMD(year, month, day, statusMap, today) {
+  const dateObj = new Date(year, month, day);
+  const key = dateKeyMD(year, month, day);
+  const status = statusMap[key]; // "present" | "late" | "absent" | undefined
+
+  const isToday = isSameYMDMD(dateObj, today);
+  const isFuture = dateObj > today && !isToday;
+  const isSunday = dateObj.getDay() === 0;
+
+  let type;
+  if (isFuture) type = "future";
+  else if (status === "present") type = "present";
+  else if (status === "late") type = "late";
+  else if (isSunday) type = "sunday";
+  else if (isToday) type = "today";
+  else type = "absent";
+
+  return { type };
+}
+
+function computeMonthStatsMD(year, month, statusMap, today) {
+  const daysInMonth = getDaysInMonthMD(year, month);
+  let present = 0, late = 0, absent = 0;
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const { type } = getDayInfoMD(year, month, d, statusMap, today);
+    if (type === "present") present++;
+    else if (type === "late") late++;
+    else if (type === "absent") absent++;
+    // "future", "sunday" (unmarked), and "today" (still pending) aren't counted
+  }
+
+  const totalDays = present + late + absent;
+  const rate = totalDays > 0 ? Math.round(((present + late) / totalDays) * 100) : 0;
+
+  return { totalDays, present, late, absent, rate };
+}
+
 // ─── Monthly Attendance Modal ─────────────────────────────────────────────────
 function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
   const [records, setRecords] = useState([]);
@@ -574,9 +635,12 @@ function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
   const dateMap = {};
   records.forEach((r) => { dateMap[r.date] = r; });
 
-  const totalWorkDays = records.length;
-  const presentDays = records.filter((r) => r.status === "present" || r.status === "late").length;
-  const absentDays = totalWorkDays - presentDays;
+  // Same status lookup shape the employee-side stats helper expects: "YYYY-MM-DD" -> status
+  const statusMap = {};
+  records.forEach((r) => { statusMap[r.date] = r.status; });
+
+  const now = new Date();
+  const monthStats = computeMonthStatsMD(year, mon - 1, statusMap, now);
 
   const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const today = new Date().toISOString().split("T")[0];
@@ -602,21 +666,29 @@ function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
           <span style={{ fontSize: 12, color: "#94a3b8" }}>Click any past/today date to edit it</span>
         </div>
 
-        <div className="md-attendance-summary">
+        {/* Matches the employee's own "My Attendance" summary row exactly:
+            Total Days, Present, Late, Absent, Attendance Rate.
+            Inline grid override so the 5th card doesn't get squeezed by a
+            CSS rule written for the previous 4-card layout. */}
+        <div className="md-attendance-summary" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 12 }}>
           <div className="md-att-sum-card total">
-            <div className="value">{totalWorkDays}</div>
-            <div className="label">Working Days</div>
+            <div className="value">{monthStats.totalDays}</div>
+            <div className="label">Total Days</div>
           </div>
           <div className="md-att-sum-card present">
-            <div className="value">{presentDays}</div>
+            <div className="value">{monthStats.present}</div>
             <div className="label">Present</div>
           </div>
+          <div className="md-att-sum-card" style={{ background: "#fef3e2", color: "#b45309" }}>
+            <div className="value">{monthStats.late}</div>
+            <div className="label">Late</div>
+          </div>
           <div className="md-att-sum-card absent">
-            <div className="value">{absentDays}</div>
+            <div className="value">{monthStats.absent}</div>
             <div className="label">Absent</div>
           </div>
           <div className="md-att-sum-card total" style={{ background: "#f5f3ff", color: "#6d28d9" }}>
-            <div className="value">{presentDays}/{daysInMonth}</div>
+            <div className="value">{monthStats.rate}%</div>
             <div className="label">Attendance Rate</div>
           </div>
         </div>
@@ -666,6 +738,8 @@ function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
 }
 
 // ─── Attendance Tab ───────────────────────────────────────────────────────────
+const ATTENDANCE_PAGE_SIZE = 25;
+
 function AttendanceTab({ allEmployees, onGlobalRefresh }) {
   const [records, setRecords] = useState([]);
   const [search, setSearch] = useState("");
@@ -674,6 +748,7 @@ function AttendanceTab({ allEmployees, onGlobalRefresh }) {
   const [selectedEmployee, setSelectedEmployee] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editModal, setEditModal] = useState(null); // { mode: "add" | "edit", ... }
+  const [currentPage, setCurrentPage] = useState(1);
 
   const fetchRecords = useCallback(() => {
     setLoading(true);
@@ -690,6 +765,17 @@ function AttendanceTab({ allEmployees, onGlobalRefresh }) {
     const matchDate = !dateFilter || a.date === dateFilter;
     return matchSearch && matchStatus && matchDate;
   });
+
+  // Reset to page 1 whenever the underlying record set or any filter changes,
+  // so the user never lands on an out-of-range page.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, statusFilter, dateFilter, records.length]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / ATTENDANCE_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStart = (safePage - 1) * ATTENDANCE_PAGE_SIZE;
+  const paginated = filtered.slice(pageStart, pageStart + ATTENDANCE_PAGE_SIZE);
 
   // unique employees for "View" - group by user_id
   const uniqueEmployees = [...new Map(records.map((r) => [r.user_id, r])).values()];
@@ -794,47 +880,108 @@ function AttendanceTab({ allEmployees, onGlobalRefresh }) {
         ) : filtered.length === 0 ? (
           <div className="md-empty"><div className="md-empty-icon">📭</div>No records match your filters.</div>
         ) : (
-          <div className="md-table-wrap">
-            <table className="md-table">
-              <thead>
-                <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Check-In</th><th>Check-Out</th><th>Status</th><th>Action</th></tr>
-              </thead>
-              <tbody>
-                {filtered.map((a, i) => (
-                  <tr key={a.id}>
-                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
-                    <td style={{ fontWeight: 500 }}>{a.user_name}</td>
-                    <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
-                    <td>{a.date}</td>
-                    <td>{a.login_time || "—"}</td>
-                    <td>{a.logout_time || "—"}</td>
-                    <td>
-                      <span className={`md-badge ${a.status}`}>
-                        {a.status === "present" ? "✓ Present" : a.status === "late" ? "⏰ Late" : "✗ Absent"}
-                      </span>
-                      {a.edited_by_manager && (
-                        <span style={{ marginLeft: 6, fontSize: 11, color: "#94a3b8" }}>(edited)</span>
-                      )}
-                    </td>
-                    <td>
+          <>
+            <div className="md-table-wrap">
+              <table className="md-table">
+                <thead>
+                  <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Check-In</th><th>Check-Out</th><th>Status</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  {paginated.map((a, i) => (
+                    <tr key={a.id}>
+                      <td style={{ color: "#94a3b8", fontSize: 12 }}>{pageStart + i + 1}</td>
+                      <td style={{ fontWeight: 500 }}>{a.user_name}</td>
+                      <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
+                      <td>{a.date}</td>
+                      <td>{a.login_time || "—"}</td>
+                      <td>{a.logout_time || "—"}</td>
+                      <td>
+                        <span className={`md-badge ${a.status}`}>
+                          {a.status === "present" ? "✓ Present" : a.status === "late" ? "⏰ Late" : "✗ Absent"}
+                        </span>
+                        {a.edited_by_manager && (
+                          <span style={{ marginLeft: 6, fontSize: 11, color: "#94a3b8" }}>(edited)</span>
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          className="md-btn md-btn-secondary md-btn-sm"
+                          onClick={() => setEditModal({
+                            mode: "edit",
+                            employeeId: a.user_id,
+                            employeeName: a.user_name,
+                            date: a.date,
+                            record: a,
+                          })}
+                        >
+                          ✏️ Edit
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination — 25 records per page */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 12,
+                marginTop: 16,
+                paddingTop: 16,
+                borderTop: "1px solid #f1f5f9",
+              }}
+            >
+              <div style={{ fontSize: 13, color: "#64748b" }}>
+                Showing {pageStart + 1}–{Math.min(pageStart + ATTENDANCE_PAGE_SIZE, filtered.length)} of {filtered.length} records
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="md-btn md-btn-secondary md-btn-sm"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage === 1}
+                >
+                  ← Prev
+                </button>
+
+                {Array.from({ length: totalPages }, (_, i) => i + 1)
+                  .filter((p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1)
+                  .reduce((acc, p) => {
+                    if (acc.length > 0 && p - acc[acc.length - 1] > 1) acc.push("…");
+                    acc.push(p);
+                    return acc;
+                  }, [])
+                  .map((p, idx) =>
+                    p === "…" ? (
+                      <span key={`ellipsis-${idx}`} style={{ padding: "0 4px", color: "#94a3b8", fontSize: 13 }}>…</span>
+                    ) : (
                       <button
-                        className="md-btn md-btn-secondary md-btn-sm"
-                        onClick={() => setEditModal({
-                          mode: "edit",
-                          employeeId: a.user_id,
-                          employeeName: a.user_name,
-                          date: a.date,
-                          record: a,
-                        })}
+                        key={p}
+                        type="button"
+                        className={`md-btn md-btn-sm ${p === safePage ? "md-btn-primary" : "md-btn-secondary"}`}
+                        onClick={() => setCurrentPage(p)}
                       >
-                        ✏️ Edit
+                        {p}
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    )
+                  )}
+
+                <button
+                  type="button"
+                  className="md-btn md-btn-secondary md-btn-sm"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage === totalPages}
+                >
+                  Next →
+                </button>
+              </div>
+            </div>
+          </>
         )}
       </div>
 

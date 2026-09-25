@@ -8,6 +8,20 @@ function authHeaders() {
   return { Authorization: `Bearer ${token}` };
 }
 
+// Extensions accepted client-side — keep in sync with ALLOWED_TYPES in the backend route
+const ALLOWED_EXTENSIONS = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".jpg", ".jpeg", ".png", ".gif", ".webp"];
+const ACCEPT_ATTR = ALLOWED_EXTENSIONS.join(",");
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+function fileIcon(filename) {
+  const ext = (filename || "").toLowerCase().split(".").pop();
+  if (["jpg", "jpeg", "png", "gif", "webp"].includes(ext)) return "🖼️";
+  if (["xls", "xlsx", "csv"].includes(ext)) return "📊";
+  if (["doc", "docx"].includes(ext)) return "📃";
+  if (ext === "pdf") return "📄";
+  return "📎";
+}
+
 // ── Submit Form ───────────────────────────────────────────────────────────────
 function SubmitReportForm({ onSubmitted }) {
   const [form, setForm] = useState({
@@ -19,17 +33,39 @@ function SubmitReportForm({ onSubmitted }) {
   const [msg, setMsg] = useState({ text: "", ok: true });
   const [loading, setLoading] = useState(false);
 
+  function handleFileChange(e) {
+    const f = e.target.files[0] || null;
+    if (f) {
+      const ext = "." + f.name.toLowerCase().split(".").pop();
+      if (!ALLOWED_EXTENSIONS.includes(ext)) {
+        setMsg({ text: `Unsupported file type. Allowed: ${ALLOWED_EXTENSIONS.join(", ")}`, ok: false });
+        setFile(null);
+        e.target.value = "";
+        return;
+      }
+      if (f.size > MAX_FILE_BYTES) {
+        setMsg({ text: "File must be under 10 MB.", ok: false });
+        setFile(null);
+        e.target.value = "";
+        return;
+      }
+      setMsg({ text: "", ok: true });
+    }
+    setFile(f);
+  }
+
   function handleSubmit() {
     if (!form.title.trim() || !form.period_label.trim()) {
       setMsg({ text: "Title and Period are required.", ok: false });
       return;
     }
     if (!file) {
-      setMsg({ text: "Please select a PDF file.", ok: false });
+      setMsg({ text: "Please select a file (PDF, Word, Excel, CSV, or image).", ok: false });
       return;
     }
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
-      setMsg({ text: "Only PDF files are accepted.", ok: false });
+    const ext = "." + file.name.toLowerCase().split(".").pop();
+    if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      setMsg({ text: `Unsupported file type. Allowed: ${ALLOWED_EXTENSIONS.join(", ")}`, ok: false });
       return;
     }
 
@@ -37,7 +73,7 @@ function SubmitReportForm({ onSubmitted }) {
     fd.append("report_type", form.report_type);
     fd.append("title", form.title);
     fd.append("period_label", form.period_label);
-    fd.append("pdf", file);
+    fd.append("file", file);
 
     setLoading(true);
     fetch(`${API}/workreports/submit`, {
@@ -53,7 +89,7 @@ function SubmitReportForm({ onSubmitted }) {
           setMsg({ text: "Report submitted successfully!", ok: true });
           setForm({ report_type: "weekly", title: "", period_label: "" });
           setFile(null);
-          document.getElementById("pdf-input").value = "";
+          document.getElementById("report-file-input").value = "";
           onSubmitted();
         }
       })
@@ -106,25 +142,25 @@ function SubmitReportForm({ onSubmitted }) {
           />
         </div>
 
-        {/* PDF Upload */}
+        {/* File Upload */}
         <div style={{ gridColumn: "1 / -1" }}>
-          <label className="form-label">Upload PDF (max 10 MB)</label>
+          <label className="form-label">Upload File (PDF, Word, Excel, CSV, or image · max 10 MB)</label>
           <div className="wr-drop-zone">
             <input
-              id="pdf-input"
+              id="report-file-input"
               type="file"
-              accept=".pdf"
+              accept={ACCEPT_ATTR}
               style={{ display: "none" }}
-              onChange={(e) => setFile(e.target.files[0] || null)}
+              onChange={handleFileChange}
             />
             <button
               className="btn-secondary"
-              onClick={() => document.getElementById("pdf-input").click()}
+              onClick={() => document.getElementById("report-file-input").click()}
             >
-              📎 Choose PDF
+              📎 Choose File
             </button>
             <span style={{ color: file ? "#172033" : "#98a2b3", fontSize: 13.5, wordBreak: "break-all" }}>
-              {file ? file.name : "No file chosen"}
+              {file ? `${fileIcon(file.name)} ${file.name}` : "No file chosen"}
             </span>
           </div>
         </div>
@@ -200,7 +236,9 @@ function MyReports({ reports, onDownload }) {
                   </td>
                   <td className="data-td">{r.period_label}</td>
                   <td className="data-td">{r.title}</td>
-                  <td className="data-td" style={{ color: "#475569", fontSize: 12.5 }}>{r.pdf_filename}</td>
+                  <td className="data-td" style={{ color: "#475569", fontSize: 12.5 }}>
+                    {fileIcon(r.pdf_filename)} {r.pdf_filename}
+                  </td>
                   <td className="data-td">{r.submitted_at}</td>
                   <td className="data-td">
                     <button

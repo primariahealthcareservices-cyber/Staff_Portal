@@ -106,6 +106,7 @@ class WorkReport(db.Model):
     period_label = db.Column(db.String(100), nullable=False)
     pdf_data = db.Column(db.LargeBinary(length=(2**32) - 1), nullable=False)
     pdf_filename = db.Column(db.String(255), nullable=False)
+    pdf_mimetype = db.Column(db.String(100), nullable=True)  # NEW: real content-type of the uploaded file
     submitted_at = db.Column(db.DateTime, server_default=db.func.now())
 
     user = db.relationship("User", backref="work_reports")

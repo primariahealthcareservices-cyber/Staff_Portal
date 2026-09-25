@@ -3,8 +3,27 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from app import db
 from app.models import WorkReport, User
 import io
+import os
 
 work_reports_bp = Blueprint("work_reports", __name__)
+
+MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+# extension -> accepted mimetype(s). Browsers/OSes are inconsistent about the
+# exact MIME string for office docs, so each extension accepts a short list.
+ALLOWED_TYPES = {
+    ".pdf":  {"application/pdf"},
+    ".doc":  {"application/msword"},
+    ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    ".xls":  {"application/vnd.ms-excel"},
+    ".xlsx": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+    ".csv":  {"text/csv", "application/vnd.ms-excel", "text/plain"},
+    ".jpg":  {"image/jpeg"},
+    ".jpeg": {"image/jpeg"},
+    ".png":  {"image/png"},
+    ".gif":  {"image/gif"},
+    ".webp": {"image/webp"},
+}
 
 
 def current_user():
@@ -12,7 +31,27 @@ def current_user():
     return User.query.get(uid)
 
 
-# ── Employee: submit a report (multipart/form-data with a PDF file) ──────────
+def validate_upload(file_storage):
+    """Returns (ok: bool, error_message: str | None, ext: str, mimetype: str)."""
+    filename = file_storage.filename or ""
+    ext = os.path.splitext(filename)[1].lower()
+
+    if ext not in ALLOWED_TYPES:
+        allowed = ", ".join(sorted(ALLOWED_TYPES.keys()))
+        return False, f"Unsupported file type. Allowed: {allowed}", ext, None
+
+    declared_mimetype = (file_storage.mimetype or "").lower()
+    # Be lenient: some browsers send a generic/blank mimetype for office docs.
+    # Trust the extension in that case, but reject an outright mismatch
+    # (e.g. a .pdf extension on an image/jpeg upload).
+    if declared_mimetype and declared_mimetype not in ALLOWED_TYPES[ext] and declared_mimetype != "application/octet-stream":
+        return False, "The file's content doesn't match its extension.", ext, declared_mimetype
+
+    resolved_mimetype = declared_mimetype if declared_mimetype in ALLOWED_TYPES[ext] else next(iter(ALLOWED_TYPES[ext]))
+    return True, None, ext, resolved_mimetype
+
+
+# ── Employee: submit a report (multipart/form-data with a file) ──────────────
 @work_reports_bp.route("/submit", methods=["POST"])
 @jwt_required()
 def submit_report():
@@ -28,24 +67,31 @@ def submit_report():
         return jsonify({"error": "report_type must be 'weekly' or 'monthly'"}), 400
     if not title or not period_label:
         return jsonify({"error": "title and period_label are required"}), 400
-    if "pdf" not in request.files:
-        return jsonify({"error": "No PDF file uploaded"}), 400
+    if "file" not in request.files:
+        return jsonify({"error": "No file uploaded"}), 400
 
-    pdf_file = request.files["pdf"]
-    if not pdf_file.filename.lower().endswith(".pdf"):
-        return jsonify({"error": "Only PDF files are accepted"}), 400
+    upload = request.files["file"]
+    if not upload or not upload.filename:
+        return jsonify({"error": "No file uploaded"}), 400
 
-    pdf_bytes = pdf_file.read()
-    if len(pdf_bytes) > 10 * 1024 * 1024:          # 10 MB guard
-        return jsonify({"error": "PDF must be under 10 MB"}), 400
+    ok, error, ext, mimetype = validate_upload(upload)
+    if not ok:
+        return jsonify({"error": error}), 400
+
+    file_bytes = upload.read()
+    if len(file_bytes) > MAX_FILE_BYTES:
+        return jsonify({"error": "File must be under 10 MB"}), 400
+    if len(file_bytes) == 0:
+        return jsonify({"error": "The uploaded file is empty"}), 400
 
     report = WorkReport(
         user_id=user.id,
         report_type=report_type,
         title=title,
         period_label=period_label,
-        pdf_data=pdf_bytes,
-        pdf_filename=pdf_file.filename,
+        pdf_data=file_bytes,
+        pdf_filename=upload.filename,
+        pdf_mimetype=mimetype,
     )
     db.session.add(report)
     db.session.commit()
@@ -78,7 +124,7 @@ def all_reports():
     return jsonify({"reports": [_serialize(r) for r in reports]}), 200
 
 
-# ── Download a specific PDF ───────────────────────────────────────────────────
+# ── Download a specific file ───────────────────────────────────────────────────
 @work_reports_bp.route("/download/<int:report_id>", methods=["GET"])
 @jwt_required()
 def download_report(report_id):
@@ -91,7 +137,7 @@ def download_report(report_id):
 
     return send_file(
         io.BytesIO(report.pdf_data),
-        mimetype="application/pdf",
+        mimetype=report.pdf_mimetype or "application/pdf",
         as_attachment=True,
         download_name=report.pdf_filename,
     )
@@ -108,5 +154,6 @@ def _serialize(r):
         "title": r.title,
         "period_label": r.period_label,
         "pdf_filename": r.pdf_filename,
+        "pdf_mimetype": r.pdf_mimetype,
         "submitted_at": r.submitted_at.strftime("%Y-%m-%d %H:%M") if r.submitted_at else "",
     }
