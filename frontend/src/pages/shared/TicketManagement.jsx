@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import "./TicketManagement.css";
+import CopperBookForm from "./CopperBookForm";
+import CopperBookTable from "./CopperBookTable";
 
 const API = "http://localhost:5000/api";
 
@@ -28,11 +30,7 @@ const STATUS_META = {
 const PRIORITIES = ["low", "medium", "high", "urgent"];
 const PRIORITY_LABEL = { low: "Low", medium: "Medium", high: "High", urgent: "Critical" };
 
-const ASSIGN_MODES = {
-  DEPARTMENT: "department",
-  EMPLOYEE: "employee",
-};
-
+const ASSIGN_MODES = { DEPARTMENT: "department", EMPLOYEE: "employee" };
 const MAX_ASSIGNEES = 2;
 
 function formatDate(d) {
@@ -41,20 +39,17 @@ function formatDate(d) {
   if (isNaN(date)) return d;
   return date.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
 }
-
 function formatDateTime(d) {
   if (!d) return "—";
   const date = new Date(d);
   if (isNaN(date)) return d;
   return date.toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 }
-
 function isOverdue(ticket) {
   if (!ticket.due_date) return false;
   if (ticket.status === "resolved" || ticket.status === "closed") return false;
   return new Date(ticket.due_date) < new Date(new Date().toDateString());
 }
-
 function ticketAssigneeNames(ticket) {
   if (Array.isArray(ticket.assignee_names) && ticket.assignee_names.length) return ticket.assignee_names;
   if (ticket.assignee_name) return [ticket.assignee_name];
@@ -118,12 +113,10 @@ function RaiseTicketForm({ user, allEmployees, onCreated, onSuccess }) {
     setAssignMode(ASSIGN_MODES.DEPARTMENT);
     setAssigneeIds([]);
   }
-
   function pickAssignMode(mode) {
     setAssignMode(mode);
     if (mode === ASSIGN_MODES.DEPARTMENT) setAssigneeIds([]);
   }
-
   function toggleAssignee(empId) {
     setAssigneeIds((prev) => {
       if (prev.includes(empId)) return prev.filter((id) => id !== empId);
@@ -168,7 +161,6 @@ function RaiseTicketForm({ user, allEmployees, onCreated, onSuccess }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to raise the ticket.");
 
-      // reset form
       setDepartment(""); setAssignMode(ASSIGN_MODES.DEPARTMENT); setAssigneeIds([]);
       setPriority("medium"); setDescription(""); setDueDate(""); setFile(null);
 
@@ -187,7 +179,6 @@ function RaiseTicketForm({ user, allEmployees, onCreated, onSuccess }) {
   return (
     <div className="tk-card">
       <div className="tk-card-title">🎫 Raise a New Ticket</div>
-
       {msg.text && <div className={`tk-alert ${msg.ok ? "tk-alert-success" : "tk-alert-error"}`}>{msg.text}</div>}
 
       <form onSubmit={handleSubmit}>
@@ -210,7 +201,6 @@ function RaiseTicketForm({ user, allEmployees, onCreated, onSuccess }) {
         {department && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Assign To *</label>
-
             <div className="tk-dept-grid" style={{ marginBottom: 10 }}>
               <button
                 type="button"
@@ -579,16 +569,10 @@ function TicketDetailModal({ ticketId, currentUser, onClose, onUpdated }) {
             {isRaiser && ticket.status === "resolved" && (
               <div className="tk-status-row">
                 <span style={{ fontSize: 13.5 }}>Happy with the resolution?</span>
-                <button
-                  className="tk-btn tk-btn-primary tk-btn-sm"
-                  onClick={() => { setNewStatus("closed"); handleStatusUpdate(); }}
-                >
+                <button className="tk-btn tk-btn-primary tk-btn-sm" onClick={() => { setNewStatus("closed"); handleStatusUpdate(); }}>
                   ✓ Close Ticket
                 </button>
-                <button
-                  className="tk-btn tk-btn-secondary tk-btn-sm"
-                  onClick={() => { setNewStatus("waiting_for_user"); handleStatusUpdate(); }}
-                >
+                <button className="tk-btn tk-btn-secondary tk-btn-sm" onClick={() => { setNewStatus("waiting_for_user"); handleStatusUpdate(); }}>
                   Reopen — Still an Issue
                 </button>
               </div>
@@ -596,10 +580,7 @@ function TicketDetailModal({ ticketId, currentUser, onClose, onUpdated }) {
             {isRaiser && ticket.status === "closed" && (
               <div className="tk-status-row">
                 <span style={{ fontSize: 13.5 }}>Need to reopen this ticket?</span>
-                <button
-                  className="tk-btn tk-btn-secondary tk-btn-sm"
-                  onClick={() => { setNewStatus("open"); handleStatusUpdate(); }}
-                >
+                <button className="tk-btn tk-btn-secondary tk-btn-sm" onClick={() => { setNewStatus("open"); handleStatusUpdate(); }}>
                   Reopen Ticket
                 </button>
               </div>
@@ -644,6 +625,47 @@ function StatCard({ value, label, color, icon, accent }) {
   );
 }
 
+/* ─── CopperBook Panel (wrapper for the three sub-tabs) ────────── */
+function CopperBookPanel({ user, allEmployees }) {
+  const [subTab, setSubTab] = useState("create");   // create | mine | inbox
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  return (
+    <>
+      <div className="tk-tabs" style={{ marginBottom: 12 }}>
+        <button className={`tk-tab${subTab === "create" ? " active" : ""}`} onClick={() => setSubTab("create")}>
+          📘 New Request
+        </button>
+        <button className={`tk-tab${subTab === "mine" ? " active" : ""}`} onClick={() => setSubTab("mine")}>
+          📤 My Requests
+        </button>
+        <button className={`tk-tab${subTab === "inbox" ? " active" : ""}`} onClick={() => setSubTab("inbox")}>
+          📥 Department Inbox
+        </button>
+      </div>
+
+      {subTab === "create" && (
+        <CopperBookForm
+          user={user}
+          allEmployees={allEmployees}
+          onCreated={() => {
+            setRefreshKey((k) => k + 1);
+            setSubTab("mine");
+          }}
+        />
+      )}
+
+      {subTab === "mine" && (
+        <CopperBookTable key={`mine-${refreshKey}`} user={user} mode="mine" />
+      )}
+
+      {subTab === "inbox" && (
+        <CopperBookTable key={`inbox-${refreshKey}`} user={user} mode="inbox" />
+      )}
+    </>
+  );
+}
+
 /* ─── Main export ────────────────────────────────────────────────── */
 export default function TicketManagement({ user, allEmployees = [] }) {
   const [tab, setTab] = useState("raise");
@@ -652,7 +674,7 @@ export default function TicketManagement({ user, allEmployees = [] }) {
   const [loadingMine, setLoadingMine] = useState(true);
   const [loadingInbox, setLoadingInbox] = useState(true);
   const [openTicketId, setOpenTicketId] = useState(null);
-  const [successInfo, setSuccessInfo] = useState(null); // { ticketNumber, ticketId }
+  const [successInfo, setSuccessInfo] = useState(null);
   const [toast, setToast] = useState("");
 
   const fetchMine = useCallback(() => {
@@ -686,7 +708,6 @@ export default function TicketManagement({ user, allEmployees = [] }) {
     (user?.role === "manager" || (user?.designation || "").toLowerCase().includes("gm")) ? "Department Inbox" :
     "Assigned to Me";
 
-  // ── Card stats are computed from inboxTickets only (Department Inbox) ──
   const totalCount = inboxTickets.length;
   const newCount = inboxTickets.filter((t) => t.status === "open").length;
   const assignedCount = inboxTickets.filter((t) => t.status === "assigned").length;
@@ -706,10 +727,20 @@ export default function TicketManagement({ user, allEmployees = [] }) {
         </button>
       </div>
 
+      {/* ── Main top-level tabs (all four together) ── */}
       <div className="tk-tabs">
-        <button className={`tk-tab${tab === "raise" ? " active" : ""}`} onClick={() => setTab("raise")}>🎫 Raise Ticket</button>
-        <button className={`tk-tab${tab === "mine" ? " active" : ""}`} onClick={() => setTab("mine")}>📤 My Tickets ({myTickets.length})</button>
-        <button className={`tk-tab${tab === "inbox" ? " active" : ""}`} onClick={() => setTab("inbox")}>📥 {inboxLabel} ({inboxTickets.length})</button>
+        <button className={`tk-tab${tab === "raise" ? " active" : ""}`} onClick={() => setTab("raise")}>
+          🎫 Raise Ticket
+        </button>
+        <button className={`tk-tab${tab === "mine" ? " active" : ""}`} onClick={() => setTab("mine")}>
+          📤 My Tickets ({myTickets.length})
+        </button>
+        <button className={`tk-tab${tab === "inbox" ? " active" : ""}`} onClick={() => setTab("inbox")}>
+          📥 {inboxLabel} ({inboxTickets.length})
+        </button>
+        <button className={`tk-tab${tab === "copperbook" ? " active" : ""}`} onClick={() => setTab("copperbook")}>
+          📘 CopperBook
+        </button>
       </div>
 
       {tab === "raise" && (
@@ -734,14 +765,13 @@ export default function TicketManagement({ user, allEmployees = [] }) {
 
       {tab === "inbox" && (
         <>
-          {/* ✅ Stat cards only render on the Department Inbox tab */}
           <div className="tk-stats tk-stats-six">
-            <StatCard value={totalCount}      label="Total Tickets"      color="#2563eb" icon="🎫" />
-            <StatCard value={newCount}        label="New / Submitted"    color="#0ea5e9" icon="🆕" />
+            <StatCard value={totalCount}      label="Total Tickets"       color="#2563eb" icon="🎫" />
+            <StatCard value={newCount}        label="New / Submitted"     color="#0ea5e9" icon="🆕" />
             <StatCard value={assignedCount}   label="Department Assigned" color="#7c3aed" icon="🏢" />
-            <StatCard value={inProgressCount} label="In Progress"        color="#b45309" icon="⏳" />
-            <StatCard value={pendingCount}    label="Pending"            color="#92700e" icon="⏸" />
-            <StatCard value={resolvedCount}   label="Resolved"           color="#16a34a" icon="✓" accent />
+            <StatCard value={inProgressCount} label="In Progress"         color="#b45309" icon="⏳" />
+            <StatCard value={pendingCount}    label="Pending"             color="#92700e" icon="⏸" />
+            <StatCard value={resolvedCount}   label="Resolved"            color="#16a34a" icon="✓" accent />
           </div>
 
           <TicketTable
@@ -753,6 +783,11 @@ export default function TicketManagement({ user, allEmployees = [] }) {
             emptyText="Nothing here right now — you're all caught up."
           />
         </>
+      )}
+
+      {/* ── CopperBook tab content ── */}
+      {tab === "copperbook" && (
+        <CopperBookPanel user={user} allEmployees={allEmployees} />
       )}
 
       {openTicketId && (

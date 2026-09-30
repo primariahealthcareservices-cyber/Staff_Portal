@@ -1,33 +1,33 @@
+# app/config.py
 import os
-from datetime import timedelta
 from dotenv import load_dotenv
 
-load_dotenv()
+BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+load_dotenv(os.path.join(BASE_DIR, "..", ".env"))
 
 
 class Config:
-    SECRET_KEY = os.getenv("SECRET_KEY")
+    # ── Flask core ─────────────────────────────────────────────
+    SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-change-me")
+    JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "dev-jwt-change-me")
+    JWT_ACCESS_TOKEN_EXPIRES = False
 
-    # ── JWT ──────────────────────────────────────────────────────────────
-    # Must be at least 32 bytes for HS256 (RFC 7518 §3.2).
-    JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
-    JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=8)     # was: default 15 min
-    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=30)
-    JWT_TOKEN_LOCATION = ["headers"]
-    JWT_HEADER_NAME = "Authorization"
-    JWT_HEADER_TYPE = "Bearer"
-    # Return JSON (not HTML) on 401 so the frontend can react cleanly
-    JWT_ERROR_MESSAGE_KEY = "error"
-
-    # ── Database ─────────────────────────────────────────────────────────
-    SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL")
+    # ── Database ───────────────────────────────────────────────
+    SQLALCHEMY_DATABASE_URI = os.getenv(
+        "DATABASE_URL",
+        "mysql+pymysql://root:root@localhost/staff_management",
+    )
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    # ── Mail ─────────────────────────────────────────────────────────────
+    # ── Mail ───────────────────────────────────────────────────
     MAIL_SERVER = os.getenv("MAIL_SERVER", "smtp.gmail.com")
-    MAIL_PORT = int(os.getenv("MAIL_PORT", 587))
+    MAIL_PORT = int(os.getenv("MAIL_PORT", "587"))
     MAIL_USE_TLS = True
-    MAIL_USE_SSL = False
     MAIL_USERNAME = os.getenv("MAIL_USERNAME")
     MAIL_PASSWORD = os.getenv("MAIL_PASSWORD")
     MAIL_DEFAULT_SENDER = os.getenv("MAIL_USERNAME")
+
+    # ── Cross-portal (CopperBook) ──────────────────────────────
+    FINANCEHUB_BASE_URL = os.getenv("FINANCEHUB_BASE_URL", "http://localhost:5001")
+    FINANCEHUB_SERVICE_TOKEN = os.getenv("FINANCEHUB_SERVICE_TOKEN", "")
+    COPPERBOOK_CALLBACK_TOKEN = os.getenv("COPPERBOOK_CALLBACK_TOKEN", "")

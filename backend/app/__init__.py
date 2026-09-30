@@ -1,9 +1,11 @@
+# app/__init__.py
 from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from flask_jwt_extended import JWTManager
 from flask_mail import Mail
 from flask_cors import CORS
 
+# ── Extensions (module-level, so models can import `db` from app) ────────
 db = SQLAlchemy()
 jwt = JWTManager()
 mail = Mail()
@@ -17,7 +19,7 @@ def create_app():
     jwt.init_app(app)
     mail.init_app(app)
 
-    # ── CORS: allow Vite dev server, WITH preflight handled correctly ────
+    # ── CORS: allow Vite dev server on 5173 (StaffPortal frontend) ───────
     CORS(
         app,
         resources={r"/api/*": {
@@ -28,7 +30,7 @@ def create_app():
             ]
         }},
         supports_credentials=True,
-        allow_headers=["Content-Type", "Authorization"],
+        allow_headers=["Content-Type", "Authorization", "X-Service-Token"],
         expose_headers=["Content-Disposition"],     # for attachment downloads
         methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         automatic_options=True,                     # let flask-cors answer preflight
@@ -51,9 +53,18 @@ def create_app():
     def _revoked_token(jwt_header, jwt_payload):
         return jsonify({"error": "Token has been revoked."}), 401
 
-    # ── Register blueprints ─────────────────────────────────────────────
-    from app.models import User, Attendance, LeaveRequest, Notification, WorkReport
+    # ── Import ALL models FIRST so SQLAlchemy knows about them before
+    #    db.create_all() runs. This must stay inside create_app() to
+    #    avoid circular imports with `from app import db`. ───────────────
+    from app.models import (
+        User, Attendance, LeaveRequest, Notification, WorkReport,
+        Ticket, TicketAssignee, TicketComment, TicketStatusHistory,
+    )
+    from app.models_copperbook import (
+        CopperBookRequest, CopperBookAssignee, CopperBookAttachment,
+    )
 
+    # ── Import blueprints ────────────────────────────────────────────────
     from app.routes.auth import auth_bp
     from app.routes.attendance import attendance_bp
     from app.routes.leave import leave_bp
@@ -61,15 +72,19 @@ def create_app():
     from app.routes.profile import profile_bp
     from app.routes.work_reports import work_reports_bp
     from app.routes.tickets import tickets_bp
+    from app.routes.copperbook import copperbook_bp
 
-    app.register_blueprint(auth_bp, url_prefix="/api/auth")
-    app.register_blueprint(attendance_bp, url_prefix="/api/attendance")
-    app.register_blueprint(leave_bp, url_prefix="/api/leave")
+    # ── Register blueprints with their URL prefixes ─────────────────────
+    app.register_blueprint(auth_bp,          url_prefix="/api/auth")
+    app.register_blueprint(attendance_bp,    url_prefix="/api/attendance")
+    app.register_blueprint(leave_bp,         url_prefix="/api/leave")
     app.register_blueprint(notifications_bp, url_prefix="/api/notifications")
-    app.register_blueprint(profile_bp, url_prefix="/api/profile")
-    app.register_blueprint(work_reports_bp, url_prefix="/api/workreports")
-    app.register_blueprint(tickets_bp, url_prefix="/api/tickets")
+    app.register_blueprint(profile_bp,       url_prefix="/api/profile")
+    app.register_blueprint(work_reports_bp,  url_prefix="/api/workreports")
+    app.register_blueprint(tickets_bp,       url_prefix="/api/tickets")
+    app.register_blueprint(copperbook_bp,    url_prefix="/api/copperbook")
 
+    # ── Create any missing tables (safe, non-destructive) ───────────────
     with app.app_context():
         db.create_all()
 

@@ -1,32 +1,19 @@
-staff-management-system/
-├── backend/                  # Flask app
-│   ├── app/
-│   │   ├── __init__.py
-│   │   ├── config.py
-│   │   ├── models.py
-│   │   ├── routes/
-│   │   │   ├── auth.py
-│   │   │   ├── attendance.py
-│   │   │   ├── employees.py
-│   │   │   ├── leaves.py
-│   │   │   └── admin.py
-│   │   ├── services/
-│   │   │   ├── email_service.py
-│   │   │   └── notification.py
-│   │   └── utils.py
-│   ├── instance/
-│   ├── migrations/           # Flask-Migrate
-│   ├── requirements.txt
-│   └── run.py
-├── frontend/                 # React + Vite
-│   ├── src/
-│   │   ├── components/
-│   │   ├── pages/
-│   │   ├── context/
-│   │   ├── utils/
-│   │   ├── App.jsx
-│   │   └── main.jsx
-│   ├── vite.config.js
-│   └── package.json
-├── .env
-└── README.md
+SELECT id, department, category,entry_date, remarks 
+FROM finance_entries 
+WHERE department = "Adminstrationfunctionalunit" 
+  AND category = "Office Management";
+
+
+mysqldump -u billing_user -p billing_portal > billing_portal_backup_$(date +%F).sql
+
+
+SELECT id, department, category, entry_date
+FROM finance_entries 
+WHERE department = "Adminstrationfunctionalunit" 
+  AND category = "Travel & Entertainment";
+
+
+UPDATE finance_entries 
+SET category = "Travel & Entertainment (T&E)" 
+WHERE id IN (387,384,383,360,355,354,336,327,325,323,321,286,285,283,278,277,276,270,269,268,267,
+266,265,264,263,262,261,260,257,236,229,227,213,212,211,210,209,200);
