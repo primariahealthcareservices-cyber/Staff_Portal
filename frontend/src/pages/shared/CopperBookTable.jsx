@@ -1,7 +1,8 @@
 // frontend/src/pages/shared/CopperBookTable.jsx
 import { useEffect, useState, useCallback } from "react";
 
-const API = "http://localhost:5000/api";
+// ✅ env-based API base — works in dev + prod
+const API = import.meta.env.VITE_API_URL || "/api";
 
 const STATUS_LABEL = {
   pending: "Pending",
@@ -15,6 +16,12 @@ const STATUS_COLOR = {
   forwarded_to_ceo: "#7c3aed",
   approved: "#16a34a",
   rejected: "#e11d48",
+};
+
+const ENTRY_STATUS_COLOR = {
+  pending:  { bg: "#fef3c7", fg: "#92400e" },
+  approved: { bg: "#dcfce7", fg: "#166534" },
+  rejected: { bg: "#fee2e2", fg: "#991b1b" },
 };
 
 function authHeaders() {
@@ -31,6 +38,11 @@ function fmtDate(d) {
   const dt = new Date(d);
   if (isNaN(dt)) return d;
   return dt.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
+}
+
+function fmtMoney(v) {
+  const n = Number(v || 0);
+  return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export default function CopperBookTable({ user, mode = "mine" }) {
@@ -175,7 +187,9 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                     <td>
                       {r.assignee_names && r.assignee_names.length
                         ? r.assignee_names.join(", ")
-                        : <span style={{ color: "#98a2b3" }}>Whole Department</span>}
+                        : <span style={{ color: "#98a2b3" }}>
+                            {r.is_payroll ? "Payroll" : "Whole Department"}
+                          </span>}
                     </td>
                     {mode === "inbox" && <td>{r.raised_by_name}</td>}
                     <td>
@@ -203,7 +217,7 @@ export default function CopperBookTable({ user, mode = "mine" }) {
       {/* Detail modal */}
       {openId && (
         <div className="tk-modal-overlay" onClick={() => setOpenId(null)}>
-          <div className="tk-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 780 }}>
+          <div className="tk-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 900 }}>
             <div className="tk-modal-header">
               <div>
                 <h3 style={{ margin: 0, color: "#172033" }}>
@@ -243,9 +257,11 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                   <div className="tk-detail-item">
                     <div className="tk-detail-label">Route</div>
                     <div className="tk-detail-value">
-                      {detail.assignee_names && detail.assignee_names.length
-                        ? detail.assignee_names.join(", ")
-                        : "Whole Department"}
+                      {detail.is_payroll
+                        ? "Payroll (per-employee)"
+                        : (detail.assignee_names && detail.assignee_names.length
+                            ? detail.assignee_names.join(", ")
+                            : "Whole Department")}
                     </div>
                   </div>
                   <div className="tk-detail-item">
@@ -267,6 +283,60 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                   <div style={{ marginTop: 12 }}>
                     <div className="tk-detail-label">Remarks</div>
                     <div className="tk-desc-box">{detail.remarks}</div>
+                  </div>
+                )}
+
+                {/* ✅ NEW — Payroll employee entries table */}
+                {detail.is_payroll && detail.employee_entries?.length > 0 && (
+                  <div style={{ marginTop: 16 }}>
+                    <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 6 }}>
+                      Employee Payroll Entries
+                    </div>
+                    <table className="tk-table">
+                      <thead>
+                        <tr>
+                          <th>Employee</th>
+                          <th>Department</th>
+                          <th>Monthly Salary</th>
+                          <th>TD/DA</th>
+                          <th>Total</th>
+                          <th>Status</th>
+                          <th>Remarks</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {detail.employee_entries.map((e) => {
+                          const c = ENTRY_STATUS_COLOR[e.status] || ENTRY_STATUS_COLOR.pending;
+                          return (
+                            <tr key={e.id}>
+                              <td><b>{e.employee_name}</b></td>
+                              <td>{e.employee_department || "—"}</td>
+                              <td>{fmtMoney(e.monthly_salary)}</td>
+                              <td>{fmtMoney(e.td_da)}</td>
+                              <td><b>{fmtMoney(e.total_amount)}</b></td>
+                              <td>
+                                <span
+                                  style={{
+                                    background: c.bg,
+                                    color: c.fg,
+                                    padding: "2px 8px",
+                                    borderRadius: 10,
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    textTransform: "capitalize",
+                                  }}
+                                >
+                                  {e.status}
+                                </span>
+                              </td>
+                              <td style={{ fontSize: 12, color: "#64748b" }}>
+                                {e.remarks || "—"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 )}
 

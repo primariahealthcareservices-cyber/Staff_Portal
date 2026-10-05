@@ -611,6 +611,21 @@ function computeMonthStatsMD(year, month, statusMap, today) {
   return { totalDays, present, late, absent, rate };
 }
 
+// Exact same palette as DAY_STYLE in employee/MyAttendance.jsx, so a "late"
+// day renders amber here too instead of being visually merged into "present"
+// (teal). Applied as inline style per cell — the calendar CSS variants
+// (.md-cal-day.present/.absent/.future) only ever defined 3-4 colors, so a
+// class-based approach can't represent "late" as its own color without a
+// stylesheet change; inline style sidesteps that.
+const DAY_STYLE_MD = {
+  future:  { background: "#f8fafc", color: "#cbd5e1" },
+  present: { background: "#e3f7f4", color: "#0d9488", fontWeight: 700 },
+  late:    { background: "#fef3e2", color: "#b45309", fontWeight: 700 },
+  sunday:  { background: "#ffffff", color: "#98a2b3", border: "1px solid #eef1f6" },
+  today:   { background: "#eaefff", color: "#3454d1", fontWeight: 700, border: "2px solid #3454d1" },
+  absent:  { background: "#fde8ec", color: "#e11d48", fontWeight: 600 },
+};
+
 // ─── Monthly Attendance Modal ─────────────────────────────────────────────────
 function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
   const [records, setRecords] = useState([]);
@@ -701,18 +716,25 @@ function MonthlyAttendanceModal({ employee, onClose, onGlobalRefresh }) {
             const dateStr = `${month}-${String(day).padStart(2, "0")}`;
             const rec = dateMap[dateStr];
             const status = rec?.status;
-            let cls = "future";
-            const isPastOrToday = dateStr <= today;
-            if (isPastOrToday) cls = status === "present" || status === "late" ? "present" : status === "absent" ? "absent" : "empty";
+            const isPastOrToday = dateStr <= today; // still drives click-to-edit, same as before
+            const { type } = getDayInfoMD(year, mon - 1, day, statusMap, now);
+            const tooltip =
+              type === "late" ? `Late${rec?.edited_by_manager ? " (edited)" : ""}`
+              : type === "present" ? `Present${rec?.edited_by_manager ? " (edited)" : ""}`
+              : type === "absent" ? (status ? `Absent${rec?.edited_by_manager ? " (edited)" : ""}` : (isPastOrToday ? "No record — click to add" : ""))
+              : type === "sunday" ? "Sunday"
+              : type === "today" ? "Today · not marked yet"
+              : undefined;
             return (
               <div
                 key={day}
-                className={`md-cal-day ${cls}`}
-                title={status ? `${status}${rec?.edited_by_manager ? " (edited)" : ""}` : isPastOrToday ? "No record — click to add" : ""}
-                style={{ cursor: isPastOrToday ? "pointer" : "default" }}
+                className="md-cal-day"
+                style={{ ...DAY_STYLE_MD[type], cursor: isPastOrToday ? "pointer" : "default" }}
+                title={tooltip}
                 onClick={() => { if (isPastOrToday) setDayEditDate(dateStr); }}
               >
                 {day}
+                {type === "late" && <span style={{ fontSize: 9, marginLeft: 2 }}>•L</span>}
               </div>
             );
           })}
@@ -777,8 +799,20 @@ function AttendanceTab({ allEmployees, onGlobalRefresh }) {
   const pageStart = (safePage - 1) * ATTENDANCE_PAGE_SIZE;
   const paginated = filtered.slice(pageStart, pageStart + ATTENDANCE_PAGE_SIZE);
 
-  // unique employees for "View" - group by user_id
-  const uniqueEmployees = [...new Map(records.map((r) => [r.user_id, r])).values()];
+  // unique employees for "View" - group by user_id, active employees shown
+  // above deactivated ones (deactivated sink to the bottom of the list).
+  // Active status comes from allEmployees (/auth/employees), since the
+  // attendance records themselves don't carry is_active.
+  const activeMap = {};
+  allEmployees.forEach((e) => { activeMap[e.id] = e.is_active; });
+
+  const uniqueEmployees = [...new Map(records.map((r) => [r.user_id, r])).values()]
+    .sort((a, b) => {
+      const aActive = activeMap[a.user_id] !== false; // unknown => treat as active
+      const bActive = activeMap[b.user_id] !== false;
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      return 0;
+    });
 
   function handleExport() {
     const token = localStorage.getItem("token");
@@ -829,8 +863,13 @@ function AttendanceTab({ allEmployees, onGlobalRefresh }) {
               </thead>
               <tbody>
                 {uniqueEmployees.map((emp) => (
-                  <tr key={emp.user_id}>
-                    <td style={{ fontWeight: 500 }}>{emp.user_name}</td>
+                  <tr key={emp.user_id} style={activeMap[emp.user_id] === false ? { opacity: 0.6 } : undefined}>
+                    <td style={{ fontWeight: 500 }}>
+                      {emp.user_name}
+                      {activeMap[emp.user_id] === false && (
+                        <span className="md-badge inactive" style={{ marginLeft: 8, fontSize: 10 }}>Inactive</span>
+                      )}
+                    </td>
                     <td style={{ color: "#64748b", fontSize: 13 }}>{emp.user_email}</td>
                     <td>
                       <button
@@ -1036,6 +1075,24 @@ function WorkReportsTab() {
       });
   }
 
+  // Opens the same file in a new tab instead of forcing a save-to-disk —
+  // fetching it as a blob and handing the browser that blob URL bypasses
+  // the download endpoint's Content-Disposition: attachment header, same
+  // pattern used for Aadhar/PAN "View" elsewhere in this dashboard.
+  function handleView(id) {
+    const token = localStorage.getItem("token");
+    fetch(`${API}/workreports/download/${id}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => {
+        if (!r.ok) throw new Error("Could not load file");
+        return r.blob();
+      })
+      .then((blob) => {
+        const url = window.URL.createObjectURL(blob);
+        window.open(url, "_blank");
+      })
+      .catch(() => {});
+  }
+
   const filtered = reports.filter((r) =>
     r.user_name?.toLowerCase().includes(search.toLowerCase()) ||
     r.title?.toLowerCase().includes(search.toLowerCase())
@@ -1081,7 +1138,7 @@ function WorkReportsTab() {
           <div className="md-table-wrap">
             <table className="md-table">
               <thead>
-                <tr><th>#</th><th>Employee</th><th>Type</th><th>Period</th><th>Title</th><th>Submitted</th><th>Download</th></tr>
+                <tr><th>#</th><th>Employee</th><th>Type</th><th>Period</th><th>Title</th><th>Submitted</th><th>Actions</th></tr>
               </thead>
               <tbody>
                 {filtered.map((r, i) => (
@@ -1100,9 +1157,14 @@ function WorkReportsTab() {
                     <td>{r.title}</td>
                     <td style={{ fontSize: 12, color: "#64748b" }}>{r.submitted_at}</td>
                     <td>
-                      <button className="md-btn md-btn-info md-btn-sm" onClick={() => handleDownload(r.id, r.pdf_filename)}>
-                        ⬇ Download
-                      </button>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button className="md-btn md-btn-secondary md-btn-sm" onClick={() => handleView(r.id)}>
+                          👁 View
+                        </button>
+                        <button className="md-btn md-btn-info md-btn-sm" onClick={() => handleDownload(r.id, r.pdf_filename)}>
+                          ⬇ Download
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

@@ -14,7 +14,7 @@ function authHeadersNoContentType() {
   return { Authorization: `Bearer ${token}` };
 }
 
-const DEPARTMENTS = ["PCM", "IT", "CareDx", "MedTech", "HR"];
+const DEPARTMENTS = ["PCM", "IT", "CareDx", "MedTech", "HR", "Pharmacy"];
 
 const STATUSES = ["open", "assigned", "in_progress", "waiting_for_user", "resolved", "closed"];
 

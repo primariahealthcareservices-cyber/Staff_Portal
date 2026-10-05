@@ -8,7 +8,7 @@ from datetime import datetime, date
 
 tickets_bp = Blueprint("tickets", __name__)
 
-DEPARTMENTS = ("PCM", "IT", "CareDx", "MedTech", "HR")
+DEPARTMENTS = ("PCM", "IT", "CareDx", "MedTech", "HR","Pharmacy")
 PRIORITIES = ("low", "medium", "high", "urgent")
 STATUSES = ("open", "assigned", "in_progress", "waiting_for_user", "resolved", "closed")
 

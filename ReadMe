@@ -1,19 +1,12 @@
-SELECT id, department, category,entry_date, remarks 
-FROM finance_entries 
-WHERE department = "Adminstrationfunctionalunit" 
-  AND category = "Office Management";
+SECRET_KEY=PrimariaHealthCareServices
+JWT_SECRET_KEY=PrimariaHealthCareServicesStaff
+DATABASE_URL=mysql+pymysql://staffuser:Primariahealthcare%402026@localhost/staff_management
+MAIL_SERVER=smtp.gmail.com
+MAIL_PORT=587
+MAIL_USERNAME=afreedsk247@gmail.com
+MAIL_PASSWORD=jlovggguwbphqrro
 
-
-mysqldump -u billing_user -p billing_portal > billing_portal_backup_$(date +%F).sql
-
-
-SELECT id, department, category, entry_date
-FROM finance_entries 
-WHERE department = "Adminstrationfunctionalunit" 
-  AND category = "Travel & Entertainment";
-
-
-UPDATE finance_entries 
-SET category = "Travel & Entertainment (T&E)" 
-WHERE id IN (387,384,383,360,355,354,336,327,325,323,321,286,285,283,278,277,276,270,269,268,267,
-266,265,264,263,262,261,260,257,236,229,227,213,212,211,210,209,200);
+# ── Cross-portal (CopperBook) ──────────────────────────
+FINANCEHUB_BASE_URL=http://16.16.252.168:5001
+FINANCEHUB_SERVICE_TOKEN=fin-svc-2f4a6c8e0b1d3f5a7c9e1b3d5f7a9c1e
+COPPERBOOK_CALLBACK_TOKEN=cb-callback-3b1d5f7a9c1e2f4a6c8e0b1d3f5a7c9e

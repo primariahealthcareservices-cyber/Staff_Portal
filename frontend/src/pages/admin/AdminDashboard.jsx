@@ -448,6 +448,79 @@ function LeavesTab({ leaves, onAction }) {
   );
 }
 
+// ─── Monthly attendance stats — ported from employee/MyAttendance.jsx ────────
+// Same helpers as ManagerDashboard.jsx: a weekday with no attendance row at
+// all counts as Absent (not skipped), Sundays and future dates are excluded
+// from every total, and "late" is tracked as its own bucket instead of being
+// dropped. This keeps the Admin view's numbers identical to what the
+// employee sees on their own "My Attendance" page and to the Manager view.
+function getDaysInMonthMD(year, month) {
+  return new Date(year, month + 1, 0).getDate();
+}
+
+function padMD(n) {
+  return String(n).padStart(2, "0");
+}
+
+function dateKeyMD(year, month, day) {
+  return `${year}-${padMD(month + 1)}-${padMD(day)}`;
+}
+
+function isSameYMDMD(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function getDayInfoMD(year, month, day, statusMap, today) {
+  const dateObj = new Date(year, month, day);
+  const key = dateKeyMD(year, month, day);
+  const status = statusMap[key]; // "present" | "late" | "absent" | undefined
+
+  const isToday = isSameYMDMD(dateObj, today);
+  const isFuture = dateObj > today && !isToday;
+  const isSunday = dateObj.getDay() === 0;
+
+  let type;
+  if (isFuture) type = "future";
+  else if (status === "present") type = "present";
+  else if (status === "late") type = "late";
+  else if (isSunday) type = "sunday";
+  else if (isToday) type = "today";
+  else type = "absent";
+
+  return { type };
+}
+
+function computeMonthStatsMD(year, month, statusMap, today) {
+  const daysInMonth = getDaysInMonthMD(year, month);
+  let present = 0, late = 0, absent = 0;
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const { type } = getDayInfoMD(year, month, d, statusMap, today);
+    if (type === "present") present++;
+    else if (type === "late") late++;
+    else if (type === "absent") absent++;
+    // "future", "sunday" (unmarked), and "today" (still pending) aren't counted
+  }
+
+  const totalDays = present + late + absent;
+  const rate = totalDays > 0 ? Math.round(((present + late) / totalDays) * 100) : 0;
+
+  return { totalDays, present, late, absent, rate };
+}
+
+// Exact same palette as DAY_STYLE in employee/MyAttendance.jsx, so a "late"
+// day renders amber here too instead of being visually merged into "present"
+// (teal). Applied as inline style per cell since the original calendar CSS
+// only ever had present/absent/future/empty variants, with no color for late.
+const DAY_STYLE_MD = {
+  future:  { background: "#f8fafc", color: "#cbd5e1" },
+  present: { background: "#e3f7f4", color: "#0d9488", fontWeight: 700 },
+  late:    { background: "#fef3e2", color: "#b45309", fontWeight: 700 },
+  sunday:  { background: "#ffffff", color: "#98a2b3", border: "1px solid #eef1f6" },
+  today:   { background: "#eaefff", color: "#3454d1", fontWeight: 700, border: "2px solid #3454d1" },
+  absent:  { background: "#fde8ec", color: "#e11d48", fontWeight: 600 },
+};
+
 // ─── Monthly Attendance Modal ─────────────────────────────────────────────────
 function MonthlyAttendanceModal({ employee, onClose }) {
   const [records, setRecords] = useState([]);
@@ -470,9 +543,12 @@ function MonthlyAttendanceModal({ employee, onClose }) {
   const dateMap = {};
   records.forEach((r) => { dateMap[r.date] = r.status; });
 
-  const presentDays  = records.filter((r) => r.status === "present").length;
-  const absentDays   = records.filter((r) => r.status === "absent").length;
-  const totalLogged  = records.length;
+  // Same status lookup shape the employee-side stats helper expects: "YYYY-MM-DD" -> status
+  const statusMap = {};
+  records.forEach((r) => { statusMap[r.date] = r.status; });
+
+  const now = new Date();
+  const monthStats = computeMonthStatsMD(year, mon - 1, statusMap, now);
 
   const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -496,22 +572,30 @@ function MonthlyAttendanceModal({ employee, onClose }) {
           />
         </div>
 
-        <div className="ad-attendance-summary">
+        {/* Matches the employee's own "My Attendance" summary row exactly:
+            Total Days, Present, Late, Absent, Attendance Rate.
+            Inline grid override so the 5th card doesn't get squeezed by a
+            CSS rule written for the previous 4-card layout. */}
+        <div className="ad-attendance-summary" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 12 }}>
           <div className="ad-att-sum-card total">
-            <div className="value">{totalLogged}</div>
-            <div className="label">Working Days</div>
+            <div className="value">{monthStats.totalDays}</div>
+            <div className="label">Total Days</div>
           </div>
           <div className="ad-att-sum-card present">
-            <div className="value">{presentDays}</div>
+            <div className="value">{monthStats.present}</div>
             <div className="label">Present</div>
           </div>
+          <div className="ad-att-sum-card" style={{ background: "#fef3e2", color: "#b45309" }}>
+            <div className="value">{monthStats.late}</div>
+            <div className="label">Late</div>
+          </div>
           <div className="ad-att-sum-card absent">
-            <div className="value">{absentDays}</div>
+            <div className="value">{monthStats.absent}</div>
             <div className="label">Absent</div>
           </div>
           <div className="ad-att-sum-card rate">
-            <div className="value">{presentDays}/{daysInMonth}</div>
-            <div className="label">Attendance</div>
+            <div className="value">{monthStats.rate}%</div>
+            <div className="label">Attendance Rate</div>
           </div>
         </div>
 
@@ -522,10 +606,18 @@ function MonthlyAttendanceModal({ employee, onClose }) {
             const day     = i + 1;
             const dateStr = `${month}-${String(day).padStart(2, "0")}`;
             const status  = dateMap[dateStr];
-            let cls = dateStr > today ? "future" : status === "present" ? "present" : status === "absent" ? "absent" : "empty";
+            const { type } = getDayInfoMD(year, mon - 1, day, statusMap, now);
+            const tooltip =
+              type === "late" ? "Late"
+              : type === "present" ? "Present"
+              : type === "absent" ? (status ? "Absent" : "")
+              : type === "sunday" ? "Sunday"
+              : type === "today" ? "Today · not marked yet"
+              : undefined;
             return (
-              <div key={day} className={`ad-cal-day ${cls}`} title={status || ""}>
+              <div key={day} className="ad-cal-day" style={DAY_STYLE_MD[type]} title={tooltip}>
                 {day}
+                {type === "late" && <span style={{ fontSize: 9, marginLeft: 2 }}>•L</span>}
               </div>
             );
           })}
@@ -536,11 +628,14 @@ function MonthlyAttendanceModal({ employee, onClose }) {
 }
 
 // ─── Attendance Tab ───────────────────────────────────────────────────────────
-function AttendanceTab({ attendance }) {
+const ATTENDANCE_PAGE_SIZE = 25;
+
+function AttendanceTab({ attendance, allUsers }) {
   const [search, setSearch]           = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [dateFilter, setDateFilter]   = useState("");
   const [selectedEmployee, setSelectedEmployee] = useState(null);
+  const [currentPage, setCurrentPage] = useState(1);
 
   const filtered = attendance.filter((a) => {
     const matchSearch = a.user_name?.toLowerCase().includes(search.toLowerCase()) ||
@@ -550,8 +645,31 @@ function AttendanceTab({ attendance }) {
     return matchSearch && matchStatus && matchDate;
   });
 
-  // Unique employees for the "View Monthly" table
-  const uniqueEmployees = [...new Map(attendance.map((r) => [r.user_id, r])).values()];
+  // Reset to page 1 whenever the underlying record set or any filter changes,
+  // so the user never lands on an out-of-range page.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, statusFilter, dateFilter, attendance.length]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / ATTENDANCE_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStart = (safePage - 1) * ATTENDANCE_PAGE_SIZE;
+  const paginated = filtered.slice(pageStart, pageStart + ATTENDANCE_PAGE_SIZE);
+
+  // Unique employees for the "View Monthly" table, active employees shown
+  // above deactivated ones (deactivated sink to the bottom of the list).
+  // Active status comes from allUsers (/auth/employees), since the
+  // attendance records themselves don't carry is_active.
+  const activeMap = {};
+  (allUsers || []).forEach((u) => { activeMap[u.id] = u.is_active; });
+
+  const uniqueEmployees = [...new Map(attendance.map((r) => [r.user_id, r])).values()]
+    .sort((a, b) => {
+      const aActive = activeMap[a.user_id] !== false; // unknown => treat as active
+      const bActive = activeMap[b.user_id] !== false;
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      return 0;
+    });
 
   function handleExport() {
     const token = localStorage.getItem("token");
@@ -588,8 +706,13 @@ function AttendanceTab({ attendance }) {
               </thead>
               <tbody>
                 {uniqueEmployees.map((emp) => (
-                  <tr key={emp.user_id}>
-                    <td style={{ fontWeight: 500 }}>{emp.user_name}</td>
+                  <tr key={emp.user_id} style={activeMap[emp.user_id] === false ? { opacity: 0.6 } : undefined}>
+                    <td style={{ fontWeight: 500 }}>
+                      {emp.user_name}
+                      {activeMap[emp.user_id] === false && (
+                        <span className="ad-badge inactive" style={{ marginLeft: 8, fontSize: 10 }}>Inactive</span>
+                      )}
+                    </td>
                     <td style={{ color: "#64748b", fontSize: 13 }}>{emp.user_email}</td>
                     <td>
                       <button
@@ -627,6 +750,7 @@ function AttendanceTab({ attendance }) {
             <select className="ad-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
               <option value="all">All Status</option>
               <option value="present">Present</option>
+              <option value="late">Late</option>
               <option value="absent">Absent</option>
             </select>
           </div>
@@ -636,24 +760,89 @@ function AttendanceTab({ attendance }) {
         {filtered.length === 0 ? (
           <div className="ad-empty"><div className="ad-empty-icon">📭</div>No records match your filters.</div>
         ) : (
-          <div className="ad-table-wrap">
-            <table className="ad-table">
-              <thead>
-                <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Status</th></tr>
-              </thead>
-              <tbody>
-                {filtered.map((a, i) => (
-                  <tr key={a.id}>
-                    <td style={{ color: "#94a3b8", fontSize: 12 }}>{i + 1}</td>
-                    <td style={{ fontWeight: 500 }}>{a.user_name}</td>
-                    <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
-                    <td>{a.date}</td>
-                    <td><span className={`ad-badge ${a.status}`}>{a.status === "present" ? "✓ Present" : "✗ Absent"}</span></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="ad-table-wrap">
+              <table className="ad-table">
+                <thead>
+                  <tr><th>#</th><th>Employee</th><th>Email</th><th>Date</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                  {paginated.map((a, i) => (
+                    <tr key={a.id}>
+                      <td style={{ color: "#94a3b8", fontSize: 12 }}>{pageStart + i + 1}</td>
+                      <td style={{ fontWeight: 500 }}>{a.user_name}</td>
+                      <td style={{ color: "#64748b", fontSize: 13 }}>{a.user_email}</td>
+                      <td>{a.date}</td>
+                      <td>
+                        <span className={`ad-badge ${a.status}`}>
+                          {a.status === "present" ? "✓ Present" : a.status === "late" ? "⏰ Late" : "✗ Absent"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination — 25 records per page */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 12,
+                marginTop: 16,
+                paddingTop: 16,
+                borderTop: "1px solid #f1f5f9",
+              }}
+            >
+              <div style={{ fontSize: 13, color: "#64748b" }}>
+                Showing {pageStart + 1}–{Math.min(pageStart + ATTENDANCE_PAGE_SIZE, filtered.length)} of {filtered.length} records
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="ad-btn ad-btn-secondary ad-btn-sm"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage === 1}
+                >
+                  ← Prev
+                </button>
+
+                {Array.from({ length: totalPages }, (_, i) => i + 1)
+                  .filter((p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1)
+                  .reduce((acc, p) => {
+                    if (acc.length > 0 && p - acc[acc.length - 1] > 1) acc.push("…");
+                    acc.push(p);
+                    return acc;
+                  }, [])
+                  .map((p, idx) =>
+                    p === "…" ? (
+                      <span key={`ellipsis-${idx}`} style={{ padding: "0 4px", color: "#94a3b8", fontSize: 13 }}>…</span>
+                    ) : (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`ad-btn ad-btn-sm ${p === safePage ? "ad-btn-primary" : "ad-btn-secondary"}`}
+                        onClick={() => setCurrentPage(p)}
+                      >
+                        {p}
+                      </button>
+                    )
+                  )}
+
+                <button
+                  type="button"
+                  className="ad-btn ad-btn-secondary ad-btn-sm"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage === totalPages}
+                >
+                  Next →
+                </button>
+              </div>
+            </div>
+          </>
         )}
       </div>
 
@@ -689,6 +878,24 @@ function WorkReportsTab() {
         const a = document.createElement("a"); a.href = url; a.download = filename; a.click();
         URL.revokeObjectURL(url);
       });
+  }
+
+  // Opens the same file in a new tab instead of forcing a save-to-disk —
+  // fetching it as a blob and handing the browser that blob URL bypasses
+  // the download endpoint's Content-Disposition: attachment header, same
+  // pattern used for Aadhar/PAN "View" elsewhere in this dashboard.
+  function handleView(id) {
+    const token = localStorage.getItem("token");
+    fetch(`${API}/workreports/download/${id}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => {
+        if (!r.ok) throw new Error("Could not load file");
+        return r.blob();
+      })
+      .then((blob) => {
+        const url = window.URL.createObjectURL(blob);
+        window.open(url, "_blank");
+      })
+      .catch(() => {});
   }
 
   const filtered = reports.filter((r) =>
@@ -743,7 +950,7 @@ function WorkReportsTab() {
           <div className="ad-table-wrap">
             <table className="ad-table">
               <thead>
-                <tr><th>#</th><th>Employee</th><th>Type</th><th>Period</th><th>Title</th><th>Submitted</th><th>Download</th></tr>
+                <tr><th>#</th><th>Employee</th><th>Type</th><th>Period</th><th>Title</th><th>Submitted</th><th>Actions</th></tr>
               </thead>
               <tbody>
                 {filtered.map((r, i) => (
@@ -765,9 +972,14 @@ function WorkReportsTab() {
                     <td>{r.title}</td>
                     <td style={{ fontSize: 12, color: "#64748b" }}>{r.submitted_at}</td>
                     <td>
-                      <button className="ad-btn ad-btn-info ad-btn-sm" onClick={() => handleDownload(r.id, r.pdf_filename)}>
-                        ⬇ Download
-                      </button>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button className="ad-btn ad-btn-secondary ad-btn-sm" onClick={() => handleView(r.id)}>
+                          👁 View
+                        </button>
+                        <button className="ad-btn ad-btn-info ad-btn-sm" onClick={() => handleDownload(r.id, r.pdf_filename)}>
+                          ⬇ Download
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1174,7 +1386,7 @@ const AdminDashboard = () => {
         {active === "dashboard"     && <DashboardTab user={user} leaves={leaves} attendance={attendance} allUsers={allUsers} />}
         {active === "users"         && <UserManagementTab allUsers={allUsers} onRefresh={fetchAll} />}
         {active === "leaves"        && <LeavesTab leaves={leaves} onAction={handleLeaveAction} />}
-        {active === "attendance"    && <AttendanceTab attendance={attendance} />}
+        {active === "attendance"    && <AttendanceTab attendance={attendance} allUsers={allUsers} />}
         {active === "workreports"   && <WorkReportsTab />}
         {active === "tickets"       && <TicketManagement user={user} allEmployees={allUsers} />}
         {active === "register"      && <RegisterEmployeeTab />}
