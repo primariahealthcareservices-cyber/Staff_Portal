@@ -20,7 +20,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
   const [purpose, setPurpose] = useState("");
   const [description, setDescription] = useState("");
   const [remarks, setRemarks] = useState("");
-  const [amount, setAmount] = useState("");             // ✅ NEW — General Expenses
+  const [amount, setAmount] = useState("");
   const [files, setFiles] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState({ text: "", ok: true });
@@ -28,6 +28,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
   const [employeeEntries, setEmployeeEntries] = useState([]);
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [employeeFiles, setEmployeeFiles] = useState({});   // ✅ NEW: { employee_id: File }
 
   const isPayroll = department === PAYROLL_DEPARTMENT;
   const isGeneralExpense = department === GENERAL_EXPENSE_DEPARTMENT;
@@ -68,6 +69,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
     setAssignMode("department");
     setAssigneeIds([]);
     setEmployeeEntries([]);
+    setEmployeeFiles({});
     setEmployeeSearch("");
     setDebouncedSearch("");
     setAmount("");
@@ -108,7 +110,21 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
 
   const removeEmployeeEntry = useCallback((employeeId) => {
     setEmployeeEntries((prev) => prev.filter((e) => e.employee_id !== employeeId));
+    setEmployeeFiles((prev) => {
+      const next = { ...prev };
+      delete next[employeeId];
+      return next;
+    });
   }, []);
+
+  function setEmployeeFile(employeeId, file) {
+    setEmployeeFiles((prev) => {
+      const next = { ...prev };
+      if (file) next[employeeId] = file;
+      else delete next[employeeId];
+      return next;
+    });
+  }
 
   function entryTotal(e) {
     return (parseFloat(e.monthly_salary) || 0) + (parseFloat(e.td_da) || 0);
@@ -158,10 +174,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
 
     const fd = new FormData();
     fd.append("department", department);
-    fd.append(
-      "assignee_mode",
-      isPayroll || isGeneralExpense ? "department" : assignMode
-    );
+    fd.append("assignee_mode", isPayroll || isGeneralExpense ? "department" : assignMode);
     if (!isPayroll && !isGeneralExpense && assignMode === "employee") {
       assigneeIds.forEach((id) => fd.append("assignee_ids", id));
     }
@@ -182,6 +195,12 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
         td_da: parseFloat(e.td_da) || 0,
       }));
       fd.append("employee_entries", JSON.stringify(payload));
+
+      // ✅ Per-employee files, indexed to match the payload array
+      employeeEntries.forEach((e, idx) => {
+        const f = employeeFiles[e.employee_id];
+        if (f) fd.append(`employee_file_${idx}`, f);
+      });
     }
 
     files.forEach((f) => fd.append("attachments", f));
@@ -205,6 +224,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
       setAssignMode("department");
       setAssigneeIds([]);
       setEmployeeEntries([]);
+      setEmployeeFiles({});      // ✅ reset
       setEmployeeSearch("");
       setDebouncedSearch("");
       setPurpose("");
@@ -357,9 +377,10 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
                       <th>Employee</th>
                       <th>Department</th>
                       <th style={{ width: 140 }}>Monthly Salary</th>
-                      <th style={{ width: 120 }}>TD/DA</th>
-                      <th style={{ width: 130 }}>Total</th>
-                      <th style={{ width: 60 }}></th>
+                      <th style={{ width: 110 }}>TD/DA</th>
+                      <th style={{ width: 120 }}>Total</th>
+                      <th style={{ width: 190 }}>Upload (optional)</th>
+                      <th style={{ width: 50 }}></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -385,6 +406,21 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
                           ₹ {entryTotal(e).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                         </td>
                         <td>
+                          <input
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.doc,.docx,.xls,.xlsx,.csv"
+                            onChange={(ev) =>
+                              setEmployeeFile(e.employee_id, ev.target.files?.[0] || null)
+                            }
+                            style={{ fontSize: 12, maxWidth: 180 }}
+                          />
+                          {employeeFiles[e.employee_id] && (
+                            <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
+                              {employeeFiles[e.employee_id].name}
+                            </div>
+                          )}
+                        </td>
+                        <td>
                           <button
                             type="button"
                             onClick={() => removeEmployeeEntry(e.employee_id)}
@@ -406,7 +442,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
                       <td style={{ fontWeight: 700 }}>
                         ₹ {payrollGrandTotal().toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </td>
-                      <td></td>
+                      <td colSpan={2}></td>
                     </tr>
                   </tbody>
                 </table>

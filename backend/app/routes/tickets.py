@@ -1,24 +1,23 @@
 from flask import Blueprint, request, jsonify, Response
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from flask_mail import Message
-from app import db, mail
+from app import db
 from app.models import User, Ticket, TicketAssignee, TicketComment, TicketStatusHistory, Notification
+from app.email_templates import send_branded_email
 import traceback
 from datetime import datetime, date
 
 tickets_bp = Blueprint("tickets", __name__)
 
-DEPARTMENTS = ("PCM", "IT", "CareDx", "MedTech", "HR","Pharmacy")
+DEPARTMENTS = ("PCM", "IT", "CareDx", "MedTech", "HR", "Pharmacy")
 PRIORITIES = ("low", "medium", "high", "urgent")
 STATUSES = ("open", "assigned", "in_progress", "waiting_for_user", "resolved", "closed")
 
-MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10MB, matches the frontend hint
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 MAX_ASSIGNEES = 2
 
 
 # ─── helpers ────────────────────────────────────────────────────────────────
 def is_gm_or_manager(user, department=None):
-    """True if the user is a manager/GM who can see a department's unassigned inbox."""
     if not user:
         return False
     if user.role == "manager":
@@ -37,7 +36,6 @@ def is_assignee(user, ticket):
 
 
 def can_manage_ticket(user, ticket):
-    """Who is allowed to change a ticket's status."""
     if not user:
         return False
     if user.role == "admin":
@@ -50,16 +48,6 @@ def can_manage_ticket(user, ticket):
 
 
 def can_view_ticket(user, ticket):
-    """Who can see/comment on a ticket.
-
-    - Admin, the raiser, any assignee, or that department's manager/GM: always.
-    - A "whole department" ticket (no specific assignees) is visible to
-      every active employee in that department -- that's the point of
-      routing it to the department instead of a person.
-    - A ticket assigned to specific person(s) stays private to those
-      people (+ raiser/manager/admin) -- other employees in the
-      department don't see it.
-    """
     if not user:
         return False
     if user.role == "admin":
@@ -110,8 +98,7 @@ def serialize_ticket(t, include_comments=False):
 
 
 def notify(user_id, message, related_id=None):
-    """Creates the in-app notification AND emails the person -- used for
-    every ticket event (new ticket, status change, comment)."""
+    """Creates the in-app notification AND emails the person (branded HTML)."""
     notif = Notification(
         user_id=user_id,
         message=message,
@@ -124,16 +111,18 @@ def notify(user_id, message, related_id=None):
     user = User.query.get(user_id)
     if user and user.email:
         try:
-            msg = Message(subject="Ticket Update", recipients=[user.email])
-            msg.body = message
-            mail.send(msg)
+            send_branded_email(
+                recipient=user.email,
+                subject="Ticket Update",
+                heading="Ticket Notification",
+                intro=message,
+                closing="Open the Staff Portal to view details and take action.",
+            )
         except Exception as mail_err:
             print("Mail error: " + str(mail_err))
 
 
 def department_active_users(department, exclude_id=None):
-    """Every active person in a department -- used to broadcast a
-    'whole department' ticket to everyone in it, not just the GM."""
     q = User.query.filter(
         User.is_active == True,  # noqa: E712
         User.department == department,
@@ -144,9 +133,6 @@ def department_active_users(department, exclude_id=None):
 
 
 def notify_assignees_or_department(ticket, message_fn, exclude_id=None):
-    """message_fn(recipient_user) -> str. Notifies every current assignee,
-    or every active employee in the department if the ticket has no
-    assignee (i.e. it was routed to the whole department)."""
     if ticket.assignees:
         for a in ticket.assignees:
             if exclude_id is not None and a.user_id == exclude_id:
@@ -178,13 +164,6 @@ def my_tickets():
 @tickets_bp.route("/inbox", methods=["GET"])
 @jwt_required()
 def inbox():
-    """
-    - admin: every ticket in the system.
-    - everyone else (employee, manager, GM): tickets specifically assigned
-      to them, PLUS any "whole department" ticket (no assignees) raised
-      for their own department -- so a department-wide ticket is visible
-      to every member of that department, not just the manager/GM.
-    """
     try:
         user_id = int(get_jwt_identity())
         user = User.query.get(user_id)
@@ -315,7 +294,7 @@ def create_ticket():
             status="assigned" if assignee_users else "open",
         )
         db.session.add(ticket)
-        db.session.flush()  # get ticket.id
+        db.session.flush()
 
         ticket.ticket_number = f"TKT-{1000 + ticket.id}"
 
@@ -329,9 +308,7 @@ def create_ticket():
             new_status=ticket.status,
         ))
 
-        # ── Notify the recipient side ────────────────────────────────────
         if assignee_users:
-            # Specific employee(s) picked -> only they get notified.
             for emp in assignee_users:
                 notify(
                     emp.id,
@@ -340,8 +317,6 @@ def create_ticket():
                 )
             recipient_summary = ", ".join(e.name for e in assignee_users)
         else:
-            # Whole department picked -> EVERY active person in that
-            # department is notified, not just the GM/manager.
             for member in department_active_users(department, exclude_id=user.id):
                 notify(
                     member.id,
@@ -350,7 +325,6 @@ def create_ticket():
                 )
             recipient_summary = f"the whole {department} department"
 
-        # ── Notify the raiser too -- confirmation that it went out ───────
         notify(
             user.id,
             f"Your ticket {ticket.ticket_number} was raised and routed to {recipient_summary}.",

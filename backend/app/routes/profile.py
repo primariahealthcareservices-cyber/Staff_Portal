@@ -11,6 +11,7 @@ profile_bp = Blueprint("profile", __name__)
 ALLOWED_DOC_MIMETYPES = {"image/jpeg", "image/png", "image/jpg", "application/pdf"}
 MAX_DOC_SIZE = 5 * 1024 * 1024  # 5 MB
 
+
 def _require_manager_or_admin():
     claims = get_jwt()
     if claims.get("role") not in ("manager", "admin"):
@@ -42,12 +43,14 @@ def get_employee_profile(emp_id):
             "location": user.location,
             "is_active": user.is_active,
             "employee_id": f"EMP-{10000 + user.id}",
-            "department":  user.department  or "—",
+            "department": user.department or "—",
             "designation": user.designation or "—",
             "joining_date": str(user.created_at.date()) if user.created_at else "—",
             "profile_image": image_b64,
             "blood_group": user.blood_group or "",
             "emergency_number": user.emergency_number or "",
+            "account_number": user.account_number or "",      # ✅ NEW
+            "employee_id_no": user.employee_id_no or "",       # ✅ NEW
             "aadhar_filename": user.aadhar_filename,
             "aadhar_uploaded": bool(user.aadhar_file),
             "pan_filename": user.pan_filename,
@@ -123,14 +126,14 @@ def get_profile():
             "location": user.location,
             "is_active": user.is_active,
             "employee_id": f"EMP-{10000 + user.id}",
-            "department":  user.department  or "—",
+            "department": user.department or "—",
             "designation": user.designation or "—",
             "joining_date": str(user.created_at.date()) if user.created_at else "—",
             "profile_image": image_b64,
-
-            # new fields
             "blood_group": user.blood_group or "",
             "emergency_number": user.emergency_number or "",
+            "account_number": user.account_number or "",      # ✅ NEW
+            "employee_id_no": user.employee_id_no or "",       # ✅ NEW
             "aadhar_filename": user.aadhar_filename,
             "aadhar_uploaded": bool(user.aadhar_file),
             "pan_filename": user.pan_filename,
@@ -156,9 +159,12 @@ def update_profile():
         user.phone = data.get("phone", user.phone)
         user.location = data.get("location", user.location)
         user.designation = data.get("designation", user.designation)
-        user.department  = data.get("department",  user.department)
+        user.department = data.get("department", user.department)
         user.blood_group = data.get("blood_group", user.blood_group)
         user.emergency_number = data.get("emergency_number", user.emergency_number)
+        # ✅ NEW
+        user.account_number = data.get("account_number", user.account_number)
+        user.employee_id_no = data.get("employee_id_no", user.employee_id_no)
 
         new_password = data.get("password")
         if new_password:
@@ -200,12 +206,10 @@ def upload_image():
 
 
 def _save_doc(user, field_prefix, data_url):
-    """Helper: decode a data: URL and store it on user.<prefix>_file/_filename/_mimetype"""
     if not data_url or "," not in data_url:
         raise ValueError("Invalid file data")
 
     header, b64data = data_url.split(",", 1)
-    # header looks like "data:application/pdf;base64"
     mimetype = "application/octet-stream"
     if header.startswith("data:") and ";base64" in header:
         mimetype = header[5:header.index(";base64")]

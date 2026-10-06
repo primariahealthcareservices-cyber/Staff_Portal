@@ -26,6 +26,10 @@ class User(db.Model):
     blood_group = db.Column(db.String(10), nullable=True)
     emergency_number = db.Column(db.String(20), nullable=True)
 
+    # ✅ NEW
+    account_number = db.Column(db.String(50), nullable=True)
+    employee_id_no = db.Column(db.String(50), nullable=True)
+
     aadhar_file = db.Column(db.LargeBinary(length=(2**32) - 1), nullable=True)
     aadhar_filename = db.Column(db.String(255), nullable=True)
     aadhar_mimetype = db.Column(db.String(100), nullable=True)
@@ -47,6 +51,7 @@ class User(db.Model):
             issuer_name="StaffSystem"
         )
 
+
 class Attendance(db.Model):
     __tablename__ = "attendance"
 
@@ -66,7 +71,7 @@ class Attendance(db.Model):
     logout_longitude = db.Column(db.Numeric(10, 7), nullable=True)
     logout_address = db.Column(db.String(255), nullable=True)
 
-    user = db.relationship("User", backref="attendance_records")  # optional but consistent with your other models
+    user = db.relationship("User", backref="attendance_records")
 
 
 class LeaveRequest(db.Model):
@@ -90,8 +95,8 @@ class Notification(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     message = db.Column(db.Text, nullable=False)
     is_read = db.Column(db.Boolean, default=False)
-    related_type = db.Column(db.String(30), nullable=True)     
-    related_id = db.Column(db.Integer, nullable=True)           
+    related_type = db.Column(db.String(30), nullable=True)
+    related_id = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, server_default=db.func.now())
     user = db.relationship("User", backref="notifications")
 
@@ -106,7 +111,7 @@ class WorkReport(db.Model):
     period_label = db.Column(db.String(100), nullable=False)
     pdf_data = db.Column(db.LargeBinary(length=(2**32) - 1), nullable=False)
     pdf_filename = db.Column(db.String(255), nullable=False)
-    pdf_mimetype = db.Column(db.String(100), nullable=True)  # NEW: real content-type of the uploaded file
+    pdf_mimetype = db.Column(db.String(100), nullable=True)
     submitted_at = db.Column(db.DateTime, server_default=db.func.now())
 
     user = db.relationship("User", backref="work_reports")
@@ -150,7 +155,6 @@ class Ticket(db.Model):
 
     raised_by = db.relationship("User", foreign_keys=[raised_by_id])
 
-    # Up to 2 people a ticket can be assigned to (replaces the old single assignee_id column)
     assignees = db.relationship(
         "TicketAssignee", backref="ticket", cascade="all, delete-orphan",
         order_by="TicketAssignee.id"
@@ -163,7 +167,6 @@ class Ticket(db.Model):
 
 
 class TicketAssignee(db.Model):
-    """One row per person a ticket is assigned to (max 2 enforced in the route)."""
     __tablename__ = "ticket_assignees"
 
     id = db.Column(db.Integer, primary_key=True)

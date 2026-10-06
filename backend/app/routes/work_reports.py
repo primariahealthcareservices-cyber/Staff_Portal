@@ -124,6 +124,20 @@ def all_reports():
     return jsonify({"reports": [_serialize(r) for r in reports]}), 200
 
 
+# ── Fetch metadata for a single report ───────────────────────────────────────
+@work_reports_bp.route("/detail/<int:report_id>", methods=["GET"])
+@jwt_required()
+def report_detail(report_id):
+    user = current_user()
+    report = WorkReport.query.get_or_404(report_id)
+
+    # Employees can only view their own; admin/manager can view any
+    if user.role == "employee" and report.user_id != user.id:
+        return jsonify({"error": "Access denied"}), 403
+
+    return jsonify(_serialize(report)), 200
+
+
 # ── Download a specific file ───────────────────────────────────────────────────
 @work_reports_bp.route("/download/<int:report_id>", methods=["GET"])
 @jwt_required()
@@ -139,6 +153,26 @@ def download_report(report_id):
         io.BytesIO(report.pdf_data),
         mimetype=report.pdf_mimetype or "application/pdf",
         as_attachment=True,
+        download_name=report.pdf_filename,
+    )
+
+
+# ── View a specific file inline (for preview) ────────────────────────────────
+@work_reports_bp.route("/view/<int:report_id>", methods=["GET"])
+@jwt_required()
+def view_report(report_id):
+    user = current_user()
+    report = WorkReport.query.get_or_404(report_id)
+
+    # Employees can only view their own; admin/manager can view any
+    if user.role == "employee" and report.user_id != user.id:
+        return jsonify({"error": "Access denied"}), 403
+
+    # as_attachment=False → browser displays inline instead of downloading
+    return send_file(
+        io.BytesIO(report.pdf_data),
+        mimetype=report.pdf_mimetype or "application/octet-stream",
+        as_attachment=False,
         download_name=report.pdf_filename,
     )
 

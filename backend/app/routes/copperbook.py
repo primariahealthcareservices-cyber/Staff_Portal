@@ -9,12 +9,12 @@ import requests
 from flask import Blueprint, request, jsonify, Response, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
-from app import db, mail
+from app import db
 from app.models import User, Notification
 from app.models_copperbook import (
     CopperBookRequest, CopperBookAssignee, CopperBookAttachment, CopperBookEmployeeEntry,
 )
-from flask_mail import Message
+from app.email_templates import send_branded_email
 
 copperbook_bp = Blueprint("copperbook", __name__)
 
@@ -29,18 +29,26 @@ MAX_BYTES = 10 * 1024 * 1024
 _EMAIL_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cb-mail")
 
 
-# ────────────────────────────────────────────────────────────────────
-def _send_email_bg(app, to_email, subject, body):
-    try:
-        with app.app_context():
-            msg = Message(subject=subject, recipients=[to_email])
-            msg.body = body
-            mail.send(msg)
-    except Exception as e:
-        print(f"[email] FAILED to {to_email}: {e}")
-
-
-def _notify(user_id, message, related_id=None):
+# ─────────────────────────────────────────────────────────────────────
+# Notification helper — in-app row + professional branded email
+# ─────────────────────────────────────────────────────────────────────
+def _notify(
+    user_id,
+    message,
+    related_id=None,
+    *,
+    email_subject=None,
+    email_heading=None,
+    email_intro=None,
+    email_details=None,
+    email_message=None,
+    email_closing=None,
+):
+    """
+    Insert in-app notification and (optionally) fire a professional
+    branded email. `message` is the short in-app text; the email_*
+    fields are used to compose the email body.
+    """
     try:
         db.session.add(Notification(
             user_id=user_id, message=message, is_read=False,
@@ -50,16 +58,41 @@ def _notify(user_id, message, related_id=None):
         print("[copperbook] notif insert failed:", e)
 
     u = User.query.get(user_id)
-    if u and u.email:
+    if not u or not u.email or not email_subject:
+        return
+
+    # Fire-and-forget — never block the request
+    try:
+        app = current_app._get_current_object()
+    except Exception:
+        return
+
+    def _send(app_ctx):
         try:
-            app = current_app._get_current_object()
-            _EMAIL_POOL.submit(_send_email_bg, app, u.email, "CopperBook Update", message)
+            with app_ctx.app_context():
+                send_branded_email(
+                    recipient=u.email,
+                    subject=email_subject,
+                    heading=email_heading or "CopperBook Update",
+                    intro=email_intro or f"Dear {u.name},",
+                    details=email_details or {},
+                    message=email_message or message,
+                    closing=email_closing or (
+                        "Thank you for using the Staff Portal.\n\n"
+                        "Best regards,\nPrimaria HealthCare Services"
+                    ),
+                )
         except Exception as e:
-            print("[copperbook] email enqueue failed:", e)
+            print(f"[copperbook] email to {u.email} failed: {e}")
+
+    _EMAIL_POOL.submit(_send, app)
 
 
-def _entry_to_dict(e):
-    return {
+# ─────────────────────────────────────────────────────────────────────
+# Serialization
+# ─────────────────────────────────────────────────────────────────────
+def _entry_to_dict(e, include_file=False):
+    data = {
         "id": e.id,
         "employee_id": e.employee_id,
         "employee_name": e.employee_name,
@@ -71,7 +104,10 @@ def _entry_to_dict(e):
         "remarks": e.remarks,
         "action_by": e.action_by,
         "action_at": e.action_at.isoformat() if e.action_at else None,
+        "attachment_filename": e.attachment_original_name or e.attachment_filename,
+        "attachment_mimetype": e.attachment_mimetype,
     }
+    return data
 
 
 def _serialize(r, include_files=False):
@@ -89,7 +125,7 @@ def _serialize(r, include_files=False):
         "remarks": r.remarks,
         "status": r.status,
         "is_payroll": bool(r.is_payroll),
-        "amount": float(r.amount) if r.amount is not None else None,     # ✅ NEW
+        "amount": float(r.amount) if r.amount is not None else None,
         "finance_action_by": r.finance_action_by,
         "finance_action_at": r.finance_action_at.isoformat() if r.finance_action_at else None,
         "finance_remarks": r.finance_remarks,
@@ -104,7 +140,20 @@ def _serialize(r, include_files=False):
     return data
 
 
-# ────────────────────────────────────────────────────────────────────
+def _fmt_money(v):
+    try:
+        return f"₹ {float(v):,.2f}"
+    except Exception:
+        return "—"
+
+
+def _fmt_dt(dt):
+    return dt.strftime("%d %b %Y, %I:%M %p") if dt else "—"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Diagnostics
+# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/sync-ping", methods=["GET", "POST", "OPTIONS"])
 def sync_ping():
     if request.method == "OPTIONS":
@@ -117,9 +166,9 @@ def sync_ping():
     }), 200
 
 
-# ────────────────────────────────────────────────────────────────────
-# CREATE
-# ────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────
+# CREATE — professional email drafts on every path
+# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/create", methods=["POST", "OPTIONS"])
 @jwt_required()
 def create():
@@ -149,7 +198,6 @@ def create():
         if len(description) < 10:
             return jsonify({"error": "Description must be at least 10 characters."}), 400
 
-        # ── Amount handling (General Expenses only) ────────────────
         amount_value = None
         if is_general_expense:
             raw_amt = (request.form.get("amount") or "").strip()
@@ -162,7 +210,6 @@ def create():
             if amount_value <= 0:
                 return jsonify({"error": "Amount must be greater than 0."}), 400
 
-        # ── Payroll employee entries ───────────────────────────────
         try:
             employee_entries = json.loads(request.form.get("employee_entries") or "[]")
         except Exception:
@@ -200,7 +247,7 @@ def create():
 
         if is_payroll:
             rows = []
-            for e in employee_entries:
+            for idx, e in enumerate(employee_entries):
                 emp_name = (e.get("employee_name") or "").strip()
                 if not emp_name:
                     return jsonify({"error": "Employee name is required for each entry."}), 400
@@ -209,7 +256,8 @@ def create():
                     td = float(e.get("td_da") or 0)
                 except (TypeError, ValueError):
                     return jsonify({"error": "Invalid salary values."}), 400
-                rows.append(CopperBookEmployeeEntry(
+
+                entry = CopperBookEmployeeEntry(
                     request_id=req.id,
                     employee_id=e.get("employee_id"),
                     employee_name=emp_name,
@@ -218,7 +266,19 @@ def create():
                     td_da=td,
                     total_amount=ms + td,
                     status="pending",
-                ))
+                )
+
+                f = request.files.get(f"employee_file_{idx}")
+                if f and f.filename:
+                    raw = f.read()
+                    if len(raw) > MAX_BYTES:
+                        return jsonify({"error": f"File for {emp_name} must be under 10MB."}), 400
+                    entry.attachment_data = raw
+                    entry.attachment_filename = f.filename
+                    entry.attachment_original_name = f.filename
+                    entry.attachment_mimetype = f.mimetype or "application/octet-stream"
+
+                rows.append(entry)
             db.session.add_all(rows)
         elif not is_general_expense:
             for aid in assignee_ids:
@@ -249,6 +309,15 @@ def create():
                     ("attachments", (a.filename, a.file_data, a.mimetype))
                     for a in req.attachments
                 ]
+                for idx, emp in enumerate(req.employee_entries):
+                    if emp.attachment_data and emp.attachment_filename:
+                        files.append(
+                            (f"employee_file_{idx}",
+                             (emp.attachment_original_name or emp.attachment_filename,
+                              emp.attachment_data,
+                              emp.attachment_mimetype or "application/octet-stream"))
+                        )
+
                 payload = json.dumps([_entry_to_dict(e) for e in req.employee_entries])
                 data_payload = {
                     "remote_id": req.id,
@@ -264,7 +333,6 @@ def create():
                     "is_payroll": "1" if req.is_payroll else "0",
                     "employee_entries": payload,
                 }
-                # ✅ Only include amount for General Expenses
                 if is_general_expense and amount_value is not None:
                     data_payload["amount"] = str(amount_value)
 
@@ -273,7 +341,7 @@ def create():
                     data=data_payload,
                     files=files,
                     headers={"X-Service-Token": financehub_token},
-                    timeout=8,
+                    timeout=15,
                 )
                 print(f"[copperbook] push → financehub {resp.status_code}")
                 if resp.ok:
@@ -282,15 +350,86 @@ def create():
             except Exception as e:
                 print("[copperbook] push to financehub failed:", e)
 
-        # ── Notifications ─────────────────────────────────────────
-        _notify(uid, f"Your CopperBook {req.request_number} was submitted.", req.id)
+        # ── Professional email to raiser ────────────────────────────
+        raised_on = _fmt_dt(req.created_at)
+
+        # Raiser confirmation
+        _notify(
+            uid,
+            f"Your CopperBook {req.request_number} was submitted.",
+            req.id,
+            email_subject=f"CopperBook — Request {req.request_number} Submitted Successfully",
+            email_heading="Your CopperBook Request Has Been Submitted",
+            email_intro=f"Dear {user.name},\n\nWe have received your request and forwarded it to the Finance team for review.",
+            email_details={
+                "Request Number": req.request_number,
+                "Department": dept,
+                "Purpose": purpose,
+                "Submitted On": raised_on,
+                **({"Total Amount": _fmt_money(amount_value)} if is_general_expense else {}),
+            },
+            email_message=(
+                "No action is required from your side at this time. "
+                "You will receive a follow-up email as soon as the Finance team or the CEO records a decision."
+            ),
+            email_closing=(
+                "If you believe this request was submitted in error, please contact the Finance "
+                "team directly through the Staff Portal.\n\n"
+                "Warm regards,\nPrimaria HealthCare Services"
+            ),
+        )
+
+        # Recipients
         if not is_payroll and not is_general_expense and mode == "employee":
             for aid in assignee_ids:
-                _notify(int(aid), f"New CopperBook {req.request_number}: {purpose}", req.id)
+                emp = User.query.get(int(aid))
+                if not emp:
+                    continue
+                _notify(
+                    emp.id,
+                    f"New CopperBook {req.request_number}: {purpose}",
+                    req.id,
+                    email_subject=f"CopperBook — New Request {req.request_number} Assigned to You",
+                    email_heading="A New CopperBook Request Has Been Assigned to You",
+                    email_intro=f"Dear {emp.name},\n\n{user.name} has routed a CopperBook request to you for review.",
+                    email_details={
+                        "Request Number": req.request_number,
+                        "From": user.name,
+                        "Department": dept,
+                        "Purpose": purpose,
+                        "Submitted On": raised_on,
+                    },
+                    email_message=(
+                        "Please log in to the Staff Portal at your earliest convenience "
+                        "to review the request and record the appropriate action."
+                    ),
+                    email_closing="Thank you for your prompt attention.\n\nBest regards,\nPrimaria HealthCare Services",
+                )
         elif not is_payroll and not is_general_expense:
             for u in User.query.filter_by(department=dept, is_active=True).all():
-                if u.id != uid:
-                    _notify(u.id, f"New {dept} CopperBook {req.request_number}: {purpose}", req.id)
+                if u.id == uid:
+                    continue
+                _notify(
+                    u.id,
+                    f"New {dept} CopperBook {req.request_number}: {purpose}",
+                    req.id,
+                    email_subject=f"CopperBook — New {dept} Department Request {req.request_number}",
+                    email_heading=f"New {dept} Department CopperBook Request",
+                    email_intro=f"Dear {u.name},\n\nA new department-wide CopperBook request has been raised for the {dept} team.",
+                    email_details={
+                        "Request Number": req.request_number,
+                        "From": user.name,
+                        "Department": dept,
+                        "Purpose": purpose,
+                        "Submitted On": raised_on,
+                    },
+                    email_message=(
+                        "Please log in to the Staff Portal to view the full details. "
+                        "Any member of your department may pick up and progress this request."
+                    ),
+                    email_closing="Thank you.\n\nBest regards,\nPrimaria HealthCare Services",
+                )
+
         db.session.commit()
 
         return jsonify({
@@ -305,21 +444,18 @@ def create():
         return jsonify({"error": str(e)}), 500
 
 
-# ────────────────────────────────────────────────────────────────────
-# Listings (unchanged)
-# ────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────
+# Listings
+# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/my", methods=["GET", "OPTIONS"])
 @jwt_required()
 def my_requests():
     if request.method == "OPTIONS":
         return ("", 204)
     uid = int(get_jwt_identity())
-    rows = (
-        CopperBookRequest.query
-        .filter_by(raised_by_id=uid)
-        .order_by(CopperBookRequest.created_at.desc())
-        .all()
-    )
+    rows = (CopperBookRequest.query
+            .filter_by(raised_by_id=uid)
+            .order_by(CopperBookRequest.created_at.desc()).all())
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
 
 
@@ -337,17 +473,13 @@ def inbox():
         rows = CopperBookRequest.query.order_by(CopperBookRequest.created_at.desc()).all()
     else:
         ids = db.session.query(CopperBookAssignee.request_id).filter_by(user_id=uid)
-        rows = (
-            CopperBookRequest.query.filter(
-                db.or_(
-                    CopperBookRequest.id.in_(ids),
-                    db.and_(
-                        ~CopperBookRequest.assignees.any(),
-                        CopperBookRequest.department == user.department,
-                    ),
-                )
-            ).order_by(CopperBookRequest.created_at.desc()).all()
-        )
+        rows = (CopperBookRequest.query.filter(
+            db.or_(
+                CopperBookRequest.id.in_(ids),
+                db.and_(~CopperBookRequest.assignees.any(),
+                        CopperBookRequest.department == user.department),
+            )
+        ).order_by(CopperBookRequest.created_at.desc()).all())
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
 
 
@@ -366,15 +498,29 @@ def download(aid):
     if request.method == "OPTIONS":
         return ("", 204)
     a = CopperBookAttachment.query.get_or_404(aid)
+    return Response(a.file_data, mimetype=a.mimetype or "application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{a.filename}"'})
+
+
+@copperbook_bp.route("/employee-attachment/<int:entry_id>", methods=["GET", "OPTIONS"])
+@jwt_required()
+def download_employee_attachment(entry_id):
+    if request.method == "OPTIONS":
+        return ("", 204)
+    entry = CopperBookEmployeeEntry.query.get_or_404(entry_id)
+    if not entry.attachment_data:
+        return jsonify({"error": "No file attached"}), 404
     return Response(
-        a.file_data, mimetype=a.mimetype or "application/octet-stream",
-        headers={"Content-Disposition": f'attachment; filename="{a.filename}"'},
+        entry.attachment_data,
+        mimetype=entry.attachment_mimetype or "application/octet-stream",
+        headers={"Content-Disposition":
+                 f'attachment; filename="{entry.attachment_original_name or entry.attachment_filename}"'},
     )
 
 
-# ────────────────────────────────────────────────────────────────────
-# SYNC — called by FinanceHub (unchanged)
-# ────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────
+# SYNC — called by FinanceHub whenever a decision is made
+# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/sync", methods=["POST", "OPTIONS"])
 def sync_from_financehub():
     if request.method == "OPTIONS":
@@ -382,7 +528,6 @@ def sync_from_financehub():
 
     expected = current_app.config.get("COPPERBOOK_CALLBACK_TOKEN") or ""
     got = request.headers.get("X-Service-Token") or ""
-    print(f"[copperbook/sync] token match: {expected == got}")
 
     if not expected or expected != got:
         return jsonify({"error": "Unauthorized"}), 401
@@ -428,25 +573,100 @@ def sync_from_financehub():
         db.session.commit()
         print(f"[copperbook/sync] {req.request_number}: {old_status} → {req.status}")
 
-        msg = f"CopperBook {req.request_number} status: {req.status}."
-        if req.finance_remarks:
-            msg += f" Finance: {req.finance_remarks}"
-        if req.ceo_remarks:
-            msg += f" CEO: {req.ceo_remarks}"
+        # ── Professional email back to raiser ───────────────────────
+        raiser = User.query.get(req.raised_by_id)
+        if raiser:
+            status_label = {
+                "approved": "Approved",
+                "rejected": "Rejected",
+                "forwarded_to_ceo": "Forwarded to CEO",
+                "pending": "Pending Review",
+            }.get(req.status, req.status.title())
 
-        _notify(req.raised_by_id, msg, req.id)
-        if req.assignees:
-            for a in req.assignees:
-                if a.user_id != req.raised_by_id:
-                    _notify(a.user_id, msg, req.id)
+            # Base details for both raiser and payroll employees
+            base_details = {
+                "Request Number": req.request_number,
+                "Department": req.department,
+                "Purpose": req.purpose,
+                "Current Status": status_label,
+            }
+            if req.finance_action_by:
+                base_details["Reviewed By (Finance)"] = req.finance_action_by
+            if req.finance_remarks:
+                base_details["Finance Remarks"] = req.finance_remarks
+            if req.ceo_action_by:
+                base_details["Reviewed By (CEO)"] = req.ceo_action_by
+            if req.ceo_remarks:
+                base_details["CEO Remarks"] = req.ceo_remarks
+
+            status_sentence = {
+                "approved": "Great news — your CopperBook request has been approved.",
+                "rejected": "Your CopperBook request has been reviewed and rejected.",
+                "forwarded_to_ceo": "Your CopperBook request has been forwarded to the CEO for a final decision.",
+            }.get(req.status, f"Your CopperBook request status has been updated to '{status_label}'.")
+
+            _notify(
+                raiser.id,
+                f"CopperBook {req.request_number} — {status_label}",
+                req.id,
+                email_subject=f"CopperBook — Request {req.request_number} {status_label}",
+                email_heading=f"CopperBook Request {status_label}",
+                email_intro=f"Dear {raiser.name},\n\n{status_sentence}",
+                email_details=base_details,
+                email_message=(
+                    "You can view the complete approval trail and any attached files "
+                    "directly from the Staff Portal."
+                ),
+                email_closing="Thank you.\n\nBest regards,\nPrimaria HealthCare Services",
+            )
+
+        # ── Professional email to payroll employees ─────────────────
         for upd in updated_entries:
             eid = upd.get("id")
             entry = CopperBookEmployeeEntry.query.get(eid) if eid else None
-            if entry and entry.employee_id and entry.employee_id != req.raised_by_id:
-                sub = f"Your payroll entry ({entry.employee_name}) in {req.request_number} was {entry.status}."
-                if entry.remarks:
-                    sub += f" Remarks: {entry.remarks}"
-                _notify(entry.employee_id, sub, req.id)
+            if not entry or not entry.employee_id:
+                continue
+            if entry.employee_id == req.raised_by_id:
+                continue
+            emp = User.query.get(entry.employee_id)
+            if not emp or not emp.email:
+                continue
+
+            status_label = "Approved" if entry.status == "approved" else "Rejected"
+            heading = f"Payroll Entry {status_label}"
+            intro = (
+                f"Dear {emp.name},\n\n"
+                + ("We are pleased to inform you that your payroll entry has been approved."
+                   if entry.status == "approved"
+                   else "Your payroll entry has been reviewed and unfortunately could not be approved at this time.")
+            )
+            details = {
+                "Request Number": req.request_number,
+                "Employee": entry.employee_name,
+                "Monthly Salary": _fmt_money(entry.monthly_salary),
+                "TD / DA": _fmt_money(entry.td_da),
+                "Total": _fmt_money(entry.total_amount),
+                "Status": status_label,
+            }
+            if entry.action_by:
+                details["Approved By"] = entry.action_by
+            if entry.remarks:
+                details["Remarks"] = entry.remarks
+
+            _notify(
+                emp.id,
+                f"Your payroll entry in {req.request_number} was {entry.status}.",
+                req.id,
+                email_subject=f"Payroll — Entry for {entry.employee_name} {status_label}",
+                email_heading=heading,
+                email_intro=intro,
+                email_details=details,
+                email_message=(
+                    "If you have any questions about this decision, please reach out to your "
+                    "department manager or the Finance team."
+                ),
+                email_closing="Warm regards,\nPrimaria HealthCare Services",
+            )
 
         db.session.commit()
         return jsonify({"message": "Synced.", "status": req.status}), 200

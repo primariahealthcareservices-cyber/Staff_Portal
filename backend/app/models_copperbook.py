@@ -17,7 +17,7 @@ class CopperBookRequest(db.Model):
     remarks = db.Column(db.Text, nullable=True)
     status = db.Column(db.String(30), nullable=False, default="pending")
     is_payroll = db.Column(db.Boolean, default=False)
-    amount = db.Column(db.Numeric(14, 2), nullable=True)          # for General Expenses
+    amount = db.Column(db.Numeric(14, 2), nullable=True)
     finance_action_by = db.Column(db.String(150), nullable=True)
     finance_action_at = db.Column(db.DateTime, nullable=True)
     finance_remarks = db.Column(db.Text, nullable=True)
@@ -28,36 +28,24 @@ class CopperBookRequest(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     raised_by = db.relationship("User", foreign_keys=[raised_by_id])
-    assignees = db.relationship(
-        "CopperBookAssignee", backref="request", cascade="all, delete-orphan"
-    )
-    attachments = db.relationship(
-        "CopperBookAttachment", backref="request", cascade="all, delete-orphan"
-    )
-    employee_entries = db.relationship(
-        "CopperBookEmployeeEntry", backref="request", cascade="all, delete-orphan"
-    )
+    assignees = db.relationship("CopperBookAssignee", backref="request", cascade="all, delete-orphan")
+    attachments = db.relationship("CopperBookAttachment", backref="request", cascade="all, delete-orphan")
+    employee_entries = db.relationship("CopperBookEmployeeEntry", backref="request", cascade="all, delete-orphan")
 
 
 class CopperBookAssignee(db.Model):
     __tablename__ = "copper_book_assignees"
     __table_args__ = (db.UniqueConstraint("request_id", "user_id", name="uq_cb_assignee"),)
-
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    request_id = db.Column(
-        db.Integer, db.ForeignKey("copper_book_requests.id", ondelete="CASCADE"), nullable=False
-    )
+    request_id = db.Column(db.Integer, db.ForeignKey("copper_book_requests.id", ondelete="CASCADE"), nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     user = db.relationship("User")
 
 
 class CopperBookAttachment(db.Model):
     __tablename__ = "copper_book_attachments"
-
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    request_id = db.Column(
-        db.Integer, db.ForeignKey("copper_book_requests.id", ondelete="CASCADE"), nullable=False
-    )
+    request_id = db.Column(db.Integer, db.ForeignKey("copper_book_requests.id", ondelete="CASCADE"), nullable=False)
     file_data = db.Column(db.LargeBinary, nullable=False)
     filename = db.Column(db.String(255))
     mimetype = db.Column(db.String(100))
@@ -68,9 +56,7 @@ class CopperBookEmployeeEntry(db.Model):
     __tablename__ = "copper_book_employee_entries"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    request_id = db.Column(
-        db.Integer, db.ForeignKey("copper_book_requests.id", ondelete="CASCADE"), nullable=False
-    )
+    request_id = db.Column(db.Integer, db.ForeignKey("copper_book_requests.id", ondelete="CASCADE"), nullable=False)
     employee_id = db.Column(db.Integer, nullable=True)
     employee_name = db.Column(db.String(150), nullable=False)
     employee_department = db.Column(db.String(100), nullable=True)
@@ -81,3 +67,8 @@ class CopperBookEmployeeEntry(db.Model):
     remarks = db.Column(db.Text, nullable=True)
     action_by = db.Column(db.String(150), nullable=True)
     action_at = db.Column(db.DateTime, nullable=True)
+    # ✅ NEW — per-employee file attachment (stored as bytes so it travels to FinanceHub)
+    attachment_data = db.Column(db.LargeBinary, nullable=True)
+    attachment_filename = db.Column(db.String(255), nullable=True)
+    attachment_original_name = db.Column(db.String(255), nullable=True)
+    attachment_mimetype = db.Column(db.String(100), nullable=True)

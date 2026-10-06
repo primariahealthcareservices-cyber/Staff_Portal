@@ -1,8 +1,8 @@
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from flask_mail import Message
-from app import db, mail
+from app import db
 from app.models import User, LeaveRequest, Notification
+from app.email_templates import send_branded_email
 import traceback
 
 leave_bp = Blueprint("leave", __name__)
@@ -25,43 +25,39 @@ def request_leave():
             from_date=data.get("from_date"),
             to_date=data.get("to_date"),
             reason=data.get("reason", ""),
-            status="pending"
+            status="pending",
         )
         db.session.add(leave)
         db.session.flush()
 
         admins_managers = User.query.filter(User.role.in_(["admin", "manager"])).all()
         for am in admins_managers:
-            notif = Notification(
+            db.session.add(Notification(
                 user_id=am.id,
-                message="New leave request from " + user.name + " (" + leave.leave_type + ") from " + str(leave.from_date) + " to " + str(leave.to_date) + ".",
-                is_read=False
-            )
-            db.session.add(notif)
+                message=f"New leave request from {user.name} ({leave.leave_type}) from {leave.from_date} to {leave.to_date}.",
+                is_read=False,
+            ))
 
-            try:
-                msg = Message(
-                    subject="Leave Request from " + user.name,
-                    recipients=[am.email]
-                )
-                msg.body = (
-                    "Hello " + am.name + ",\n\n"
-                    + user.name + " has submitted a leave request.\n\n"
-                    "Type   : " + leave.leave_type + "\n"
-                    "From   : " + str(leave.from_date) + "\n"
-                    "To     : " + str(leave.to_date) + "\n"
-                    "Reason : " + str(leave.reason) + "\n\n"
-                    "Please review and take action.\n\n"
-                    "Regards,\nStaff Management System"
-                )
-                mail.send(msg)
-            except Exception as mail_err:
-                print("Mail error: " + str(mail_err))
+            send_branded_email(
+                recipient=am.email,
+                subject=f"Leave Request from {user.name}",
+                heading="New Leave Request",
+                intro=f"{user.name} has submitted a leave request and needs your review.",
+                details={
+                    "Employee": user.name,
+                    "Type": leave.leave_type,
+                    "From": str(leave.from_date),
+                    "To": str(leave.to_date),
+                    "Reason": str(leave.reason),
+                },
+                closing="Please review and take appropriate action in the portal.",
+            )
 
         db.session.commit()
         return jsonify({"message": "Leave request submitted successfully"}), 201
 
     except Exception as e:
+        db.session.rollback()
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
@@ -72,18 +68,14 @@ def my_leaves():
     try:
         user_id = int(get_jwt_identity())
         leaves = LeaveRequest.query.filter_by(user_id=user_id).order_by(LeaveRequest.id.desc()).all()
-
-        data = []
-        for l in leaves:
-            data.append({
-                "id": l.id,
-                "leave_type": l.leave_type,
-                "from_date": str(l.from_date),
-                "to_date": str(l.to_date),
-                "reason": l.reason,
-                "status": l.status
-            })
-
+        data = [{
+            "id": l.id,
+            "leave_type": l.leave_type,
+            "from_date": str(l.from_date),
+            "to_date": str(l.to_date),
+            "reason": l.reason,
+            "status": l.status,
+        } for l in leaves]
         return jsonify({"leaves": data}), 200
 
     except Exception as e:
@@ -101,20 +93,16 @@ def all_leaves():
             .order_by(LeaveRequest.id.desc())
             .all()
         )
-
-        data = []
-        for l, u in results:
-            data.append({
-                "id": l.id,
-                "leave_type": l.leave_type,
-                "from_date": str(l.from_date),
-                "to_date": str(l.to_date),
-                "reason": l.reason,
-                "status": l.status,
-                "user_name": u.name,
-                "user_email": u.email
-            })
-
+        data = [{
+            "id": l.id,
+            "leave_type": l.leave_type,
+            "from_date": str(l.from_date),
+            "to_date": str(l.to_date),
+            "reason": l.reason,
+            "status": l.status,
+            "user_name": u.name,
+            "user_email": u.email,
+        } for l, u in results]
         return jsonify({"leaves": data}), 200
 
     except Exception as e:
@@ -133,6 +121,22 @@ def update_leave(leave_id):
 
         leave.status = data.get("status", leave.status)
         db.session.commit()
+
+        # Notify employee
+        emp = User.query.get(leave.user_id)
+        if emp:
+            send_branded_email(
+                recipient=emp.email,
+                subject=f"Leave Request {leave.status.title()}",
+                heading=f"Your Leave Request has been {leave.status.title()}",
+                intro=f"Hello {emp.name}, your leave request status has been updated.",
+                details={
+                    "Type": leave.leave_type,
+                    "From": str(leave.from_date),
+                    "To": str(leave.to_date),
+                    "Status": leave.status.upper(),
+                },
+            )
 
         return jsonify({"message": "Leave " + leave.status}), 200
 

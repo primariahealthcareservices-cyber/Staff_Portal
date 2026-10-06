@@ -5,7 +5,7 @@ import WorkReport from "./WorkReport";
 import TicketManagement from "../shared/TicketManagement";
 import "./EmployeeDashboard.css";
 
-const API = "http://localhost:5000/api";
+const API = import.meta.env.VITE_API_URL || "/api";
 const LOGO_SRC = "/primaria.png";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -125,8 +125,8 @@ function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
 
 // ─── Dashboard Tab ──────────────────────────────────────────────────────────
 function DashboardTab({ user }) {
-  const [today, setToday] = useState(null);   // { marked, checked_in, checked_out, record }
-  const [recent, setRecent] = useState([]);   // last N attendance records (used for stats + table)
+  const [today, setToday] = useState(null);
+  const [recent, setRecent] = useState([]);
   const [loading, setLoading] = useState(true);
   const [checkinBusy, setCheckinBusy] = useState(false);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
@@ -146,7 +146,6 @@ function DashboardTab({ user }) {
 
   useEffect(() => { loadAll(); }, []);
 
-  // live header clock — also drives the "hours so far" counter while checked in
   useEffect(() => {
     const t = setInterval(() => setClock(new Date()), 1000);
     return () => clearInterval(t);
@@ -208,7 +207,6 @@ function DashboardTab({ user }) {
   const checkedIn = !!today?.checked_in;
   const checkedOut = !!today?.checked_out;
 
-  // live elapsed hours while checked in but not yet checked out
   let liveHours = record?.working_hours ?? null;
   if (checkedIn && !checkedOut && record?.login_time) {
     const [h, m, s] = record.login_time.split(":").map(Number);
@@ -218,7 +216,6 @@ function DashboardTab({ user }) {
     if (liveHours < 0) liveHours = 0;
   }
 
-  // month stats derived from the recent-records list
   const thisMonth = clock.getMonth();
   const thisYear = clock.getFullYear();
   const monthRecords = recent.filter((r) => {
@@ -242,7 +239,6 @@ function DashboardTab({ user }) {
 
   return (
     <div>
-      {/* ── Header ─────────────────────────────────────────────── */}
       <div
         style={{
           display: "flex",
@@ -267,7 +263,6 @@ function DashboardTab({ user }) {
         </div>
       </div>
 
-      {/* ── Check-in / Check-out card ──────────────────────────── */}
       <div
         className="card"
         style={{ background: "linear-gradient(135deg, #f8faff 0%, #eef2fb 100%)", border: "1px solid #e3e8f5" }}
@@ -333,7 +328,6 @@ function DashboardTab({ user }) {
         {msg.text && <p style={{ marginTop: 14, color: msg.ok ? "#2e7d32" : "#e74c3c" }}>{msg.text}</p>}
       </div>
 
-      {/* ── Month stats ────────────────────────────────────────── */}
       <div className="stat-grid" style={{ marginTop: 4 }}>
         <div className="stat-card">
           <div className="stat-num stat-num--green">{presentDays}</div>
@@ -353,7 +347,6 @@ function DashboardTab({ user }) {
         </div>
       </div>
 
-      {/* ── Recent attendance ──────────────────────────────────── */}
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Recent Attendance</h3>
         {last5.length === 0 ? (
@@ -546,7 +539,7 @@ function LeaveTab() {
   );
 }
 
-// ─── Document Upload Row (Aadhar / PAN) ──────────────────────────────────────
+// ─── Document Upload Row ─────────────────────────────────────────────────────
 function DocumentUploadRow({ label, filename, uploaded, uploading, onUpload, onView }) {
   const fileInputRef = useRef(null);
 
@@ -572,9 +565,7 @@ function DocumentUploadRow({ label, filename, uploaded, uploading, onUpload, onV
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {uploaded && (
-          <button className="btn-secondary" onClick={onView}>
-            👁 View
-          </button>
+          <button className="btn-secondary" onClick={onView}>👁 View</button>
         )}
         <button
           className="btn-secondary"
@@ -620,6 +611,8 @@ function ProfileTab() {
           department: d.department || "",
           blood_group: d.blood_group || "",
           emergency_number: d.emergency_number || "",
+          account_number: d.account_number || "",       // ✅ NEW
+          employee_id_no: d.employee_id_no || "",        // ✅ NEW
         });
         if (d.profile_image) {
           setAvatarSrc(`data:image/jpeg;base64,${d.profile_image}`);
@@ -699,9 +692,8 @@ function ProfileTab() {
         .then((r) => r.json())
         .then((d) => {
           setBusy(false);
-          if (d.error) {
-            setMsg({ text: d.error, ok: false });
-          } else {
+          if (d.error) setMsg({ text: d.error, ok: false });
+          else {
             setMsg({ text: `${label} uploaded successfully!`, ok: true });
             fetchProfile();
           }
@@ -712,7 +704,7 @@ function ProfileTab() {
         });
     };
     reader.readAsDataURL(file);
-    e.target.value = ""; // allow re-selecting the same file later
+    e.target.value = "";
   }
 
   function handleDocView(viewEndpoint) {
@@ -747,6 +739,9 @@ function ProfileTab() {
     { icon: "📍", label: "Location",     value: profile.location || "—" },
     { icon: "🩸", label: "Blood Group",  value: profile.blood_group || "—" },
     { icon: "🚨", label: "Emergency Number", value: profile.emergency_number || "—" },
+    // ✅ NEW
+    { icon: "🏦", label: "Account Number", value: profile.account_number || "—" },
+    { icon: "🆔", label: "Employee ID No", value: profile.employee_id_no || "—" },
   ];
 
   const initials = profile.name
@@ -815,7 +810,6 @@ function ProfileTab() {
         ))}
       </div>
 
-      {/* ── Document Uploads: Aadhar & PAN ───────────────────────────── */}
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Identity Documents</h3>
         <DocumentUploadRow
@@ -912,6 +906,25 @@ function ProfileTab() {
                 value={form.emergency_number}
                 onChange={(e) => setForm({ ...form, emergency_number: e.target.value })}
                 placeholder="Enter emergency contact number"
+              />
+            </div>
+            {/* ✅ NEW */}
+            <div>
+              <label className="form-label">Account Number</label>
+              <input
+                className="form-input"
+                value={form.account_number || ""}
+                onChange={(e) => setForm({ ...form, account_number: e.target.value })}
+                placeholder="e.g. 1234567890"
+              />
+            </div>
+            <div>
+              <label className="form-label">Employee ID No</label>
+              <input
+                className="form-input"
+                value={form.employee_id_no || ""}
+                onChange={(e) => setForm({ ...form, employee_id_no: e.target.value })}
+                placeholder="e.g. EMP-2045"
               />
             </div>
             <div>
@@ -1044,18 +1057,12 @@ const EmployeeDashboard = () => {
 
   useEffect(() => { fetchUnread(); }, [active]);
 
-  // Directory used by the ticket "assign to" dropdown (department + designation per person).
-  // NOTE: this MUST hit /auth/directory (any authenticated + active user), not /auth/employees
-  // (manager/admin only) — that mismatch was the bug: a plain employee's call to /auth/employees
-  // returned a silent 403, allEmployees stayed empty, and the "Assign To" dropdown only ever
-  // showed the "whole department" option.
   useEffect(() => {
     fetch(`${API}/auth/directory`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((d) => setAllEmployees(d.employees || []));
   }, []);
 
-  // Close the mobile drawer automatically if the viewport grows back to desktop
   useEffect(() => {
     function handleResize() {
       if (window.innerWidth > 768) setSidebarOpen(false);
@@ -1070,7 +1077,6 @@ const EmployeeDashboard = () => {
 
   return (
     <div className="dashboard-layout">
-      {/* Mobile-only top bar with logo + hamburger toggle */}
       <div className="mobile-topbar">
         <img src={LOGO_SRC} alt="Primaria logo" className="mobile-topbar-logo" />
         <span className="mobile-topbar-title">{activeLabel}</span>
@@ -1083,7 +1089,6 @@ const EmployeeDashboard = () => {
         </button>
       </div>
 
-      {/* Backdrop shown behind the drawer on mobile */}
       <div
         className={`sidebar-overlay${sidebarOpen ? " sidebar-overlay--visible" : ""}`}
         onClick={() => setSidebarOpen(false)}

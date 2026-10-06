@@ -9,6 +9,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import ManagerDashboard from "./pages/manager/ManagerDashboard";
 import EmployeeDashboard from "./pages/employee/EmployeeDashboard";
+import WorkReportViewer from "./pages/shared/WorkReportViewer";
 
 function App() {
   return (
@@ -45,6 +46,7 @@ function App() {
               </ProtectedRoute>
             }
           />
+          <Route path="/viewer/:id" element={<WorkReportViewer />} />
 
           <Route path="*" element={<Navigate to="/login" />} />
 
