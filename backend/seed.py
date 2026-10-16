@@ -9,7 +9,10 @@ Run from the backend/ folder (same level as run.py):
 
     python seed.py
 
-Safe to re-run: existing emails are skipped rather than duplicated.
+Safe to re-run:
+  - New emails are inserted.
+  - Existing emails are skipped.
+  - Department changes for EXISTING users are applied (e.g. IT → IT Development / IT Sales).
 """
 
 from app import create_app, db
@@ -32,12 +35,17 @@ USERS = [
     ("Rohit Verma",        "rohit.verma@primaria.com",    "employee", "PCM",     "Senior PCM Associate", "+91 9000000008", "Bengaluru"),
 
     # ── IT department ───────────────────────────────────────────────
-    ("Priya Iyer",         "priya.iyer@primaria.com",     "manager",  "IT",      "Growth Manager",      "+91 9000000009", "Hyderabad"),
-    ("Vikram Singh",       "vikram.singh@primaria.com",   "employee", "IT",      "Software Engineer",   "+91 9000000010", "Hyderabad"),
-    ("Neha Gupta",         "neha.gupta@primaria.com",     "employee", "IT",      "Software Engineer",   "+91 9000000011", "Hyderabad"),
-    ("Sandeep Joshi",      "sandeep.joshi@primaria.com",  "employee", "IT",      "QA Engineer",         "+91 9000000012", "Pune"),
-    ("Anjali Desai",       "anjali.desai@primaria.com",   "employee", "IT",      "DevOps Engineer",     "+91 9000000013", "Pune"),
-    ("Karthik Subramanian","karthik.s@primaria.com",      "employee", "IT",      "Support Engineer",    "+91 9000000014", "Hyderabad"),
+    # Manager (split not specified — kept on IT; move if you prefer one side)
+    ("Priya Iyer",         "priya.iyer@primaria.com",     "manager",  "IT",               "Growth Manager",      "+91 9000000009", "Hyderabad"),
+
+    # IT Development
+    ("Vikram Singh",       "vikram.singh@primaria.com",   "employee", "IT Development",   "Software Engineer",   "+91 9000000010", "Hyderabad"),
+    ("Neha Gupta",         "neha.gupta@primaria.com",     "employee", "IT Development",   "Software Engineer",   "+91 9000000011", "Hyderabad"),
+    ("Sandeep Joshi",      "sandeep.joshi@primaria.com",  "employee", "IT Development",   "QA Engineer",         "+91 9000000012", "Pune"),
+
+    # IT Sales
+    ("Anjali Desai",       "anjali.desai@primaria.com",   "employee", "IT Sales",         "DevOps Engineer",     "+91 9000000013", "Pune"),
+    ("Karthik Subramanian","karthik.s@primaria.com",      "employee", "IT Sales",         "Support Engineer",    "+91 9000000014", "Hyderabad"),
 
     # ── CareDx department ───────────────────────────────────────────
     ("Lakshmi Pillai",     "lakshmi.pillai@primaria.com", "manager",  "CareDx",  "Growth Manager",      "+91 9000000015", "Chennai"),
@@ -57,19 +65,32 @@ USERS = [
 
     # ── Extra floaters (unassigned dept, general staff) ─────────────
     ("Geeta Krishnan",     "geeta.krishnan@primaria.com", "employee", "PCM",     "PCM Intern",          "+91 9000000027", "Bengaluru"),
-    ("Yusuf Khan",         "yusuf.khan@primaria.com",     "employee", "IT",      "IT Intern",            "+91 9000000028", "Hyderabad"),
+    # IT Intern — kept on "IT"; move if you prefer one side
+    ("Yusuf Khan",         "yusuf.khan@primaria.com",     "employee", "IT",      "IT Intern",           "+91 9000000028", "Hyderabad"),
 ]
+
+# Map: email → department. Used to re-assign the department on existing
+# users so a re-run actually fixes historical rows (instead of skipping them).
+EXPECTED_DEPARTMENT = {email: dept for (_, email, _, dept, *_rest) in USERS}
 
 
 def run():
     app = create_app()
     with app.app_context():
-        created, skipped = 0, 0
+        created, skipped, updated = 0, 0, 0
 
         for name, email, role, department, designation, phone, location in USERS:
             existing = User.query.filter_by(email=email).first()
+
             if existing:
-                skipped += 1
+                # If the department changed since the last seed, apply the
+                # new value so historical rows match the intended split.
+                if (existing.department or None) != (department or None):
+                    existing.department = department
+                    updated += 1
+                    print(f"  ↻ {email}: department → {department or '—'}")
+                else:
+                    skipped += 1
                 continue
 
             user = User(
@@ -87,7 +108,10 @@ def run():
             created += 1
 
         db.session.commit()
-        print(f"Seed complete. Created {created} users, skipped {skipped} (already existed).")
+        print(
+            f"Seed complete. Created {created} user(s), "
+            f"updated {updated} existing user(s), skipped {skipped} unchanged."
+        )
         print(f"Shared password for all seeded users: {SHARED_PASSWORD}")
 
 

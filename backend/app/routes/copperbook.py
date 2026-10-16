@@ -19,11 +19,34 @@ from app.email_templates import send_branded_email
 copperbook_bp = Blueprint("copperbook", __name__)
 
 DEPARTMENTS = (
-    "PCM", "IT", "CareDx", "MedTech", "HR",
-    "Pharmacy", "Office Administration", "General Expenses",
+    "Office Administration",
+    "CareDx",
+    "MedTech",
+    "IT Development",
+    "IT Sales",
+    "PCM",
+    "Everglades (Pharmacy)",
 )
 PAYROLL_DEPARTMENT = "Office Administration"
-GENERAL_EXPENSE_DEPARTMENT = "General Expenses"
+
+# Payroll categories:
+#   - Per-employee payroll (rows per employee) → Salary & Payrolls
+#   - General payroll expense (single lump sum) → General Operations
+PAYROLL_EMPLOYEE_CATEGORY = "Salary & Payrolls"
+PAYROLL_GENERAL_CATEGORY = "General Operations"
+
+# Categories selectable for NON-payroll requests.
+CATEGORIES = (
+    "Corpus Fund",              # Corporate: Expenses -> Corpus Fund
+    "Referrals & Deposits",
+    "Products & Innovation",
+    "General Operations",
+    "Camps & Events",
+    "Marketing & Promos",
+    "Travel & Hospitality",
+    "Miscellaneous",
+)
+
 MAX_BYTES = 10 * 1024 * 1024
 
 _EMAIL_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cb-mail")
@@ -44,11 +67,6 @@ def _notify(
     email_message=None,
     email_closing=None,
 ):
-    """
-    Insert in-app notification and (optionally) fire a professional
-    branded email. `message` is the short in-app text; the email_*
-    fields are used to compose the email body.
-    """
     try:
         db.session.add(Notification(
             user_id=user_id, message=message, is_read=False,
@@ -61,7 +79,6 @@ def _notify(
     if not u or not u.email or not email_subject:
         return
 
-    # Fire-and-forget — never block the request
     try:
         app = current_app._get_current_object()
     except Exception:
@@ -110,12 +127,23 @@ def _entry_to_dict(e, include_file=False):
     return data
 
 
+def _request_amount(r):
+    """Stored amount, or fall back to the sum of payroll entries."""
+    if r.amount is not None:
+        return float(r.amount)
+    if r.is_payroll and r.employee_entries:
+        return float(sum((e.total_amount or 0) for e in r.employee_entries))
+    return None
+
+
 def _serialize(r, include_files=False):
     data = {
         "id": r.id,
         "request_number": r.request_number,
         "remote_id": r.remote_id,
         "department": r.department,
+        "business_unit": r.department,  # Department == Business Unit
+        "category": r.category,
         "assignee_mode": r.assignee_mode,
         "assignee_names": [a.user.name for a in r.assignees if a.user],
         "raised_by_id": r.raised_by_id,
@@ -125,7 +153,7 @@ def _serialize(r, include_files=False):
         "remarks": r.remarks,
         "status": r.status,
         "is_payroll": bool(r.is_payroll),
-        "amount": float(r.amount) if r.amount is not None else None,
+        "amount": _request_amount(r),
         "finance_action_by": r.finance_action_by,
         "finance_action_at": r.finance_action_at.isoformat() if r.finance_action_at else None,
         "finance_remarks": r.finance_remarks,
@@ -167,7 +195,7 @@ def sync_ping():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# CREATE — professional email drafts on every path
+# CREATE
 # ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/create", methods=["POST", "OPTIONS"])
 @jwt_required()
@@ -182,14 +210,16 @@ def create():
             return jsonify({"error": "User not found"}), 404
 
         dept = (request.form.get("department") or "").strip()
+        category = (request.form.get("category") or "").strip()
         mode = (request.form.get("assignee_mode") or "department").strip()
         purpose = (request.form.get("purpose") or "").strip()
         description = (request.form.get("description") or "").strip()
         remarks = (request.form.get("remarks") or "").strip() or None
         assignee_ids = [a.strip() for a in request.form.getlist("assignee_ids") if a.strip()]
+        payroll_mode = (request.form.get("payroll_mode") or "employees").strip()
 
         is_payroll = dept == PAYROLL_DEPARTMENT
-        is_general_expense = dept == GENERAL_EXPENSE_DEPARTMENT
+        per_employee_payroll = is_payroll and payroll_mode == "employees"
 
         if dept not in DEPARTMENTS:
             return jsonify({"error": "Invalid department."}), 400
@@ -198,11 +228,36 @@ def create():
         if len(description) < 10:
             return jsonify({"error": "Description must be at least 10 characters."}), 400
 
+        # ── Parse employee entries ───────────────────────────────────
+        try:
+            employee_entries = json.loads(request.form.get("employee_entries") or "[]")
+        except Exception:
+            employee_entries = []
+
         amount_value = None
-        if is_general_expense:
-            raw_amt = (request.form.get("amount") or "").strip()
+        raw_amt = (request.form.get("amount") or "").strip()
+
+        if per_employee_payroll:
+            if not employee_entries:
+                return jsonify({"error": "At least one employee entry is required."}), 400
+            emp_ids = [e.get("employee_id") for e in employee_entries if e.get("employee_id")]
+            if len(emp_ids) != len(set(emp_ids)):
+                return jsonify({"error": "Duplicate employees detected."}), 400
+            # Grand total = Σ (monthly salary + TD/DA) → stored as the request amount
+            try:
+                amount_value = round(sum(
+                    float(e.get("monthly_salary") or 0) + float(e.get("td_da") or 0)
+                    for e in employee_entries
+                ), 2)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Invalid salary values."}), 400
+            if amount_value <= 0:
+                return jsonify({"error": "Payroll total must be greater than 0."}), 400
+            # Per-employee payroll → Salary & Payrolls
+            category = PAYROLL_EMPLOYEE_CATEGORY
+        else:
             if not raw_amt:
-                return jsonify({"error": "Amount is required for General Expenses."}), 400
+                return jsonify({"error": "Amount is required."}), 400
             try:
                 amount_value = float(raw_amt)
             except (TypeError, ValueError):
@@ -210,27 +265,25 @@ def create():
             if amount_value <= 0:
                 return jsonify({"error": "Amount must be greater than 0."}), 400
 
-        try:
-            employee_entries = json.loads(request.form.get("employee_entries") or "[]")
-        except Exception:
-            employee_entries = []
+            if is_payroll:
+                # General payroll expense — no employee entries
+                employee_entries = []
+                # ✅ UPDATED — booked under General Operations, not Salary & Payrolls
+                category = PAYROLL_GENERAL_CATEGORY
+            else:
+                if category not in CATEGORIES:
+                    return jsonify({"error": "Please select a valid category."}), 400
+                if mode not in ("department", "employee"):
+                    return jsonify({"error": "Invalid assignee mode."}), 400
+                if mode == "employee" and not assignee_ids:
+                    return jsonify({"error": "Select at least one employee."}), 400
 
-        if is_payroll:
-            if not employee_entries:
-                return jsonify({"error": "At least one employee entry is required."}), 400
-            emp_ids = [e.get("employee_id") for e in employee_entries if e.get("employee_id")]
-            if len(emp_ids) != len(set(emp_ids)):
-                return jsonify({"error": "Duplicate employees detected."}), 400
-        elif not is_general_expense:
-            if mode not in ("department", "employee"):
-                return jsonify({"error": "Invalid assignee mode."}), 400
-            if mode == "employee" and not assignee_ids:
-                return jsonify({"error": "Select at least one employee."}), 400
-
+        # ── Create the request row ───────────────────────────────────
         req = CopperBookRequest(
             request_number="PENDING",
             department=dept,
-            assignee_mode="department" if (is_payroll or is_general_expense) else mode,
+            category=category,
+            assignee_mode="department" if is_payroll else mode,
             raised_by_id=uid,
             purpose=purpose,
             description=description,
@@ -245,7 +298,8 @@ def create():
 
         assignee_names = []
 
-        if is_payroll:
+        # ── Insert employee entries (per-employee payroll only) ─────
+        if per_employee_payroll:
             rows = []
             for idx, e in enumerate(employee_entries):
                 emp_name = (e.get("employee_name") or "").strip()
@@ -280,13 +334,14 @@ def create():
 
                 rows.append(entry)
             db.session.add_all(rows)
-        elif not is_general_expense:
+        elif not is_payroll:
             for aid in assignee_ids:
                 emp = User.query.get(int(aid))
                 if emp and emp.department == dept:
                     db.session.add(CopperBookAssignee(request_id=req.id, user_id=emp.id))
                     assignee_names.append(emp.name)
 
+        # ── Generic attachments ─────────────────────────────────────
         for f in request.files.getlist("attachments"):
             if f and f.filename:
                 raw = f.read()
@@ -299,7 +354,7 @@ def create():
 
         db.session.commit()
 
-        # ── Push to FinanceHub ─────────────────────────────────────
+        # ── Push to FinanceHub ──────────────────────────────────────
         financehub_base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
         financehub_token = current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or ""
 
@@ -323,6 +378,7 @@ def create():
                     "remote_id": req.id,
                     "request_number": req.request_number,
                     "department": req.department,
+                    "category": req.category or "",
                     "assignee_mode": req.assignee_mode,
                     "assignee_names": ", ".join(assignee_names),
                     "raised_by_name": user.name,
@@ -331,9 +387,11 @@ def create():
                     "description": req.description,
                     "remarks": req.remarks or "",
                     "is_payroll": "1" if req.is_payroll else "0",
+                    "payroll_mode": payroll_mode if is_payroll else "",
                     "employee_entries": payload,
                 }
-                if is_general_expense and amount_value is not None:
+                # For per-employee payroll this is the grand total
+                if amount_value is not None:
                     data_payload["amount"] = str(amount_value)
 
                 resp = requests.post(
@@ -350,10 +408,9 @@ def create():
             except Exception as e:
                 print("[copperbook] push to financehub failed:", e)
 
-        # ── Professional email to raiser ────────────────────────────
+        # ── Confirmation email to raiser ────────────────────────────
         raised_on = _fmt_dt(req.created_at)
 
-        # Raiser confirmation
         _notify(
             uid,
             f"Your CopperBook {req.request_number} was submitted.",
@@ -364,9 +421,10 @@ def create():
             email_details={
                 "Request Number": req.request_number,
                 "Department": dept,
+                "Category": category,
                 "Purpose": purpose,
                 "Submitted On": raised_on,
-                **({"Total Amount": _fmt_money(amount_value)} if is_general_expense else {}),
+                **({"Total Amount": _fmt_money(amount_value)} if amount_value is not None else {}),
             },
             email_message=(
                 "No action is required from your side at this time. "
@@ -379,8 +437,8 @@ def create():
             ),
         )
 
-        # Recipients
-        if not is_payroll and not is_general_expense and mode == "employee":
+        # ── Notify assignees / department ───────────────────────────
+        if not is_payroll and mode == "employee":
             for aid in assignee_ids:
                 emp = User.query.get(int(aid))
                 if not emp:
@@ -396,6 +454,7 @@ def create():
                         "Request Number": req.request_number,
                         "From": user.name,
                         "Department": dept,
+                        "Category": category,
                         "Purpose": purpose,
                         "Submitted On": raised_on,
                     },
@@ -405,7 +464,7 @@ def create():
                     ),
                     email_closing="Thank you for your prompt attention.\n\nBest regards,\nPrimaria HealthCare Services",
                 )
-        elif not is_payroll and not is_general_expense:
+        elif not is_payroll:
             for u in User.query.filter_by(department=dept, is_active=True).all():
                 if u.id == uid:
                     continue
@@ -420,6 +479,7 @@ def create():
                         "Request Number": req.request_number,
                         "From": user.name,
                         "Department": dept,
+                        "Category": category,
                         "Purpose": purpose,
                         "Submitted On": raised_on,
                     },
@@ -545,35 +605,48 @@ def sync_from_financehub():
         old_status = req.status
         if data.get("status"):
             req.status = data["status"]
+
+        # Timestamps only move when the acting person changes (no drift on re-sync)
         if data.get("finance_action_by"):
+            if req.finance_action_by != data["finance_action_by"] or not req.finance_action_at:
+                req.finance_action_at = datetime.utcnow()
             req.finance_action_by = data["finance_action_by"]
-            req.finance_action_at = datetime.utcnow()
         if data.get("finance_remarks"):
             req.finance_remarks = data["finance_remarks"]
         if data.get("ceo_action_by"):
+            if req.ceo_action_by != data["ceo_action_by"] or not req.ceo_action_at:
+                req.ceo_action_at = datetime.utcnow()
             req.ceo_action_by = data["ceo_action_by"]
-            req.ceo_action_at = datetime.utcnow()
         if data.get("ceo_remarks"):
             req.ceo_remarks = data["ceo_remarks"]
 
+        # Billing's entry IDs are NOT our IDs → match by employee within this request.
         updated_entries = data.get("employee_entries") or []
+        changed_entries = []  # entries whose status actually changed to approved/rejected
         for upd in updated_entries:
-            eid = upd.get("id")
-            if not eid:
+            emp_id = upd.get("employee_id")
+            if not emp_id:
                 continue
-            entry = CopperBookEmployeeEntry.query.get(eid)
-            if not entry or entry.request_id != req.id:
+            entry = CopperBookEmployeeEntry.query.filter_by(
+                request_id=req.id, employee_id=emp_id
+            ).first()
+            if not entry:
                 continue
+
+            prev_status = entry.status
             entry.status = upd.get("status", entry.status)
             entry.remarks = upd.get("remarks") or entry.remarks
-            entry.action_by = upd.get("action_by") or entry.action_by
             if upd.get("action_by"):
-                entry.action_at = datetime.utcnow()
+                if entry.action_by != upd["action_by"] or not entry.action_at:
+                    entry.action_at = datetime.utcnow()
+                entry.action_by = upd["action_by"]
+
+            if entry.status != prev_status and entry.status in ("approved", "rejected"):
+                changed_entries.append(entry)
 
         db.session.commit()
         print(f"[copperbook/sync] {req.request_number}: {old_status} → {req.status}")
 
-        # ── Professional email back to raiser ───────────────────────
         raiser = User.query.get(req.raised_by_id)
         if raiser:
             status_label = {
@@ -583,13 +656,15 @@ def sync_from_financehub():
                 "pending": "Pending Review",
             }.get(req.status, req.status.title())
 
-            # Base details for both raiser and payroll employees
             base_details = {
                 "Request Number": req.request_number,
                 "Department": req.department,
+                "Category": req.category or "—",
                 "Purpose": req.purpose,
                 "Current Status": status_label,
             }
+            if req.amount is not None:
+                base_details["Amount"] = _fmt_money(req.amount)
             if req.finance_action_by:
                 base_details["Reviewed By (Finance)"] = req.finance_action_by
             if req.finance_remarks:
@@ -620,13 +695,9 @@ def sync_from_financehub():
                 email_closing="Thank you.\n\nBest regards,\nPrimaria HealthCare Services",
             )
 
-        # ── Professional email to payroll employees ─────────────────
-        for upd in updated_entries:
-            eid = upd.get("id")
-            entry = CopperBookEmployeeEntry.query.get(eid) if eid else None
-            if not entry or not entry.employee_id:
-                continue
-            if entry.employee_id == req.raised_by_id:
+        # Notify each employee only when THEIR entry actually changed
+        for entry in changed_entries:
+            if not entry.employee_id or entry.employee_id == req.raised_by_id:
                 continue
             emp = User.query.get(entry.employee_id)
             if not emp or not emp.email:

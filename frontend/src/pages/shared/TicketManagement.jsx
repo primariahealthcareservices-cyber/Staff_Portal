@@ -33,6 +33,22 @@ const PRIORITY_LABEL = { low: "Low", medium: "Medium", high: "High", urgent: "Cr
 const ASSIGN_MODES = { DEPARTMENT: "department", EMPLOYEE: "employee" };
 const MAX_ASSIGNEES = 2;
 
+// ── CopperBook access control ───────────────────────────────────
+// Only these users see the CopperBook tab.
+// - Anyone with role "admin"
+// - The named individuals below (matched by email)
+const COPPERBOOK_ACCESS_EMAILS = [
+  "lakshmi.pillai@primaria.com",
+  // add more emails here as needed
+];
+
+function canAccessCopperBook(user) {
+  if (!user) return false;
+  if (user.role === "admin") return true;
+  const email = (user.email || "").toLowerCase();
+  return COPPERBOOK_ACCESS_EMAILS.includes(email);
+}
+
 function formatDate(d) {
   if (!d) return "—";
   const date = new Date(d);
@@ -677,6 +693,9 @@ export default function TicketManagement({ user, allEmployees = [] }) {
   const [successInfo, setSuccessInfo] = useState(null);
   const [toast, setToast] = useState("");
 
+  // ── CopperBook access gate ────────────────────────────────────
+  const canViewCopperBook = canAccessCopperBook(user);
+
   const fetchMine = useCallback(() => {
     setLoadingMine(true);
     fetch(`${API}/tickets/my`, { headers: authHeaders() })
@@ -727,7 +746,7 @@ export default function TicketManagement({ user, allEmployees = [] }) {
         </button>
       </div>
 
-      {/* ── Main top-level tabs (all four together) ── */}
+      {/* ── Main top-level tabs ── */}
       <div className="tk-tabs">
         <button className={`tk-tab${tab === "raise" ? " active" : ""}`} onClick={() => setTab("raise")}>
           🎫 Raise Ticket
@@ -738,9 +757,12 @@ export default function TicketManagement({ user, allEmployees = [] }) {
         <button className={`tk-tab${tab === "inbox" ? " active" : ""}`} onClick={() => setTab("inbox")}>
           📥 {inboxLabel} ({inboxTickets.length})
         </button>
-        <button className={`tk-tab${tab === "copperbook" ? " active" : ""}`} onClick={() => setTab("copperbook")}>
-          📘 CopperBook
-        </button>
+
+        {canViewCopperBook && (
+          <button className={`tk-tab${tab === "copperbook" ? " active" : ""}`} onClick={() => setTab("copperbook")}>
+            📘 CopperBook
+          </button>
+        )}
       </div>
 
       {tab === "raise" && (
@@ -785,8 +807,8 @@ export default function TicketManagement({ user, allEmployees = [] }) {
         </>
       )}
 
-      {/* ── CopperBook tab content ── */}
-      {tab === "copperbook" && (
+      {/* ── CopperBook tab content (guarded) ── */}
+      {canViewCopperBook && tab === "copperbook" && (
         <CopperBookPanel user={user} allEmployees={allEmployees} />
       )}
 

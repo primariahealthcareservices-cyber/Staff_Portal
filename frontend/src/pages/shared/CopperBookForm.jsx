@@ -4,17 +4,43 @@ import toast from "react-hot-toast";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const DEPARTMENTS = [
-  "PCM", "IT", "CareDx", "MedTech", "HR",
-  "Pharmacy", "Office Administration", "General Expenses",
+  "Office Administration",
+  "CareDx",
+  "MedTech",
+  "IT Development",
+  "IT Sales",
+  "PCM",
+  "Everglades ",
 ];
 const PAYROLL_DEPARTMENT = "Office Administration";
-const GENERAL_EXPENSE_DEPARTMENT = "General Expenses";
+
+// Payroll requests get this category automatically (both payroll modes).
+// Payroll categories (set automatically, no user choice):
+//   - Per-Employee Salaries  → Salary & Payrolls
+//   - General Payroll Expense → General Operations
+const PAYROLL_EMPLOYEE_CATEGORY = "Salary & Payrolls";
+const PAYROLL_GENERAL_CATEGORY = "General Operations";
+// Categories a user can pick for NON-payroll requests.
+const CATEGORIES = [
+  "Corpus Fund", // Corporate: Expenses -> Corpus Fund
+  "Referrals & Deposits",
+  "Products & Innovation",
+  "General Operations",
+  "Camps & Events",
+  "Marketing & Promos",
+  "Travel & Hospitality",
+  "Miscellaneous",
+];
+
 const MAX_FILES = 5;
 const MAX_FILE_MB = 10;
 const SEARCH_LIMIT = 20;
 
-export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
+export default function CopperBookForm({ user, allEmployees, onCreated }) {
+  const employees = Array.isArray(allEmployees) ? allEmployees : [];
+
   const [department, setDepartment] = useState("");
+  const [category, setCategory] = useState("");
   const [assignMode, setAssignMode] = useState("department");
   const [assigneeIds, setAssigneeIds] = useState([]);
   const [purpose, setPurpose] = useState("");
@@ -25,13 +51,15 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState({ text: "", ok: true });
 
+  const [payrollMode, setPayrollMode] = useState("employees"); // "employees" | "general"
+
   const [employeeEntries, setEmployeeEntries] = useState([]);
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [employeeFiles, setEmployeeFiles] = useState({});   // ✅ NEW: { employee_id: File }
+  const [employeeFiles, setEmployeeFiles] = useState({});
 
   const isPayroll = department === PAYROLL_DEPARTMENT;
-  const isGeneralExpense = department === GENERAL_EXPENSE_DEPARTMENT;
+  const needsAmount = !(isPayroll && payrollMode === "employees");
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(employeeSearch), 250);
@@ -39,18 +67,18 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
   }, [employeeSearch]);
 
   const employeesInDept = useMemo(() => {
-    if (!department || isPayroll || isGeneralExpense) return [];
-    return allEmployees.filter(
+    if (!department || isPayroll) return [];
+    return employees.filter(
       (e) => e.department === department && e.id !== user?.id && e.is_active !== false
     );
-  }, [department, isPayroll, isGeneralExpense, allEmployees, user]);
+  }, [department, isPayroll, employees, user]);
 
   const payrollCandidates = useMemo(() => {
     if (!isPayroll) return [];
     const picked = new Set(employeeEntries.map((e) => String(e.employee_id)));
     const q = debouncedSearch.trim().toLowerCase();
 
-    const filtered = allEmployees.filter((e) => {
+    const filtered = employees.filter((e) => {
       if (e.is_active === false) return false;
       if (picked.has(String(e.id))) return false;
       if (!q) return true;
@@ -61,11 +89,12 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
       );
     });
     return filtered.slice(0, SEARCH_LIMIT);
-  }, [isPayroll, allEmployees, employeeEntries, debouncedSearch]);
+  }, [isPayroll, employees, employeeEntries, debouncedSearch]);
 
   // ── Actions ────────────────────────────────────────────────────
   function pickDepartment(d) {
     setDepartment(d);
+    setCategory("");
     setAssignMode("department");
     setAssigneeIds([]);
     setEmployeeEntries([]);
@@ -73,6 +102,8 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
     setEmployeeSearch("");
     setDebouncedSearch("");
     setAmount("");
+    setPayrollMode("employees");
+    setMsg({ text: "", ok: true });
   }
 
   function pickAssignMode(mode) {
@@ -149,17 +180,19 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
     setMsg({ text: "", ok: true });
 
     if (!department) return setMsg({ text: "Please select a department.", ok: false });
+    if (!isPayroll && !category)
+      return setMsg({ text: "Please select a category.", ok: false });
     if (!purpose.trim()) return setMsg({ text: "Purpose (subject) is required.", ok: false });
     if (description.trim().length < 10)
       return setMsg({ text: "Description must be at least 10 characters.", ok: false });
 
-    if (isGeneralExpense) {
+    if (needsAmount) {
       const amt = parseFloat(amount);
       if (!Number.isFinite(amt) || amt <= 0)
         return setMsg({ text: "Please enter a valid amount greater than 0.", ok: false });
     }
 
-    if (isPayroll) {
+    if (isPayroll && payrollMode === "employees") {
       if (employeeEntries.length === 0)
         return setMsg({ text: "Add at least one employee entry.", ok: false });
       for (const ent of employeeEntries) {
@@ -168,39 +201,47 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
         if (!Number.isFinite(ms) && !Number.isFinite(td))
           return setMsg({ text: `Enter salary or TD/DA for ${ent.employee_name}.`, ok: false });
       }
-    } else if (!isGeneralExpense && assignMode === "employee" && assigneeIds.length === 0) {
+      if (payrollGrandTotal() <= 0)
+        return setMsg({ text: "Payroll grand total must be greater than 0.", ok: false });
+    } else if (!isPayroll && assignMode === "employee" && assigneeIds.length === 0) {
       return setMsg({ text: "Select at least one employee, or switch to Whole Department.", ok: false });
     }
 
     const fd = new FormData();
     fd.append("department", department);
-    fd.append("assignee_mode", isPayroll || isGeneralExpense ? "department" : assignMode);
-    if (!isPayroll && !isGeneralExpense && assignMode === "employee") {
+fd.append(
+  "category",
+  isPayroll
+    ? (payrollMode === "general" ? PAYROLL_GENERAL_CATEGORY : PAYROLL_EMPLOYEE_CATEGORY)
+    : category
+);    fd.append("assignee_mode", isPayroll ? "department" : assignMode);
+    if (!isPayroll && assignMode === "employee") {
       assigneeIds.forEach((id) => fd.append("assignee_ids", id));
     }
     fd.append("purpose", purpose.trim());
     fd.append("description", description.trim());
     fd.append("remarks", remarks.trim());
 
-    if (isGeneralExpense) {
-      fd.append("amount", String(parseFloat(amount)));
-    }
+    if (needsAmount) fd.append("amount", String(parseFloat(amount)));
 
     if (isPayroll) {
-      const payload = employeeEntries.map((e) => ({
-        employee_id: e.employee_id,
-        employee_name: e.employee_name,
-        employee_department: e.employee_department,
-        monthly_salary: parseFloat(e.monthly_salary) || 0,
-        td_da: parseFloat(e.td_da) || 0,
-      }));
-      fd.append("employee_entries", JSON.stringify(payload));
-
-      // ✅ Per-employee files, indexed to match the payload array
-      employeeEntries.forEach((e, idx) => {
-        const f = employeeFiles[e.employee_id];
-        if (f) fd.append(`employee_file_${idx}`, f);
-      });
+      if (payrollMode === "employees") {
+        const payload = employeeEntries.map((e) => ({
+          employee_id: e.employee_id,
+          employee_name: e.employee_name,
+          employee_department: e.employee_department,
+          monthly_salary: parseFloat(e.monthly_salary) || 0,
+          td_da: parseFloat(e.td_da) || 0,
+        }));
+        fd.append("payroll_mode", "employees");
+        fd.append("employee_entries", JSON.stringify(payload));
+        employeeEntries.forEach((e, idx) => {
+          const f = employeeFiles[e.employee_id];
+          if (f) fd.append(`employee_file_${idx}`, f);
+        });
+      } else {
+        fd.append("payroll_mode", "general");
+      }
     }
 
     files.forEach((f) => fd.append("attachments", f));
@@ -221,10 +262,11 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
       toast.success(`Submitted ${data.request_number}`, { id: "cb-submit" });
       setMsg({ text: `✓ Submitted ${data.request_number}`, ok: true });
       setDepartment("");
+      setCategory("");
       setAssignMode("department");
       setAssigneeIds([]);
       setEmployeeEntries([]);
-      setEmployeeFiles({});      // ✅ reset
+      setEmployeeFiles({});
       setEmployeeSearch("");
       setDebouncedSearch("");
       setPurpose("");
@@ -232,6 +274,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
       setRemarks("");
       setAmount("");
       setFiles([]);
+      setPayrollMode("employees");
       onCreated && onCreated(data);
     } catch (err) {
       toast.error(err.message || "Failed.", { id: "cb-submit" });
@@ -253,7 +296,7 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
       <form onSubmit={handleSubmit}>
         {/* Department */}
         <div className="tk-form-group full" style={{ marginBottom: 16 }}>
-          <label className="tk-label">Department *</label>
+          <label className="tk-label">Department (Business Unit) *</label>
           <div className="tk-dept-grid">
             {DEPARTMENTS.map((d) => (
               <button
@@ -268,8 +311,59 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
           </div>
         </div>
 
-        {/* Non-payroll, non-general: assignee mode */}
-        {department && !isPayroll && !isGeneralExpense && (
+        {/* Office Administration — payroll type toggle */}
+        {isPayroll && (
+          <div className="tk-form-group full" style={{ marginBottom: 16 }}>
+            <label className="tk-label">Payroll Type *</label>
+            <div className="tk-dept-grid">
+              <button
+                type="button"
+                className={`tk-dept-btn${payrollMode === "employees" ? " active" : ""}`}
+                onClick={() => setPayrollMode("employees")}
+              >
+                👥 Per-Employee Salaries
+              </button>
+              <button
+                type="button"
+                className={`tk-dept-btn${payrollMode === "general" ? " active" : ""}`}
+                onClick={() => setPayrollMode("general")}
+              >
+                💰 General Payroll Expense
+              </button>
+            </div>
+           <p style={{ fontSize: 12, color: "#667085", margin: "8px 0 0" }}>
+  Category:{" "}
+  <b>
+    {payrollMode === "general"
+      ? PAYROLL_GENERAL_CATEGORY
+      : PAYROLL_EMPLOYEE_CATEGORY}
+  </b>{" "}
+  (set automatically)
+</p>
+          </div>
+        )}
+
+        {/* Category — non-payroll only */}
+        {department && !isPayroll && (
+          <div className="tk-form-group full" style={{ marginBottom: 16 }}>
+            <label className="tk-label">Category *</label>
+            <select
+              className="tk-input"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              <option value="">Select category…</option>
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Non-payroll: assignee mode */}
+        {department && !isPayroll && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Route To *</label>
             <div className="tk-dept-grid" style={{ marginBottom: 10 }}>
@@ -305,8 +399,8 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
           </div>
         )}
 
-        {/* General Expenses: Amount */}
-        {isGeneralExpense && (
+        {/* Amount — for all departments except per-employee payroll */}
+        {needsAmount && department && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Amount (₹) *</label>
             <input
@@ -319,13 +413,13 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
               onChange={(e) => setAmount(e.target.value)}
             />
             <p style={{ fontSize: 12, color: "#667085", margin: "6px 0 0" }}>
-              Enter the total amount being requested. This will appear on the Finance and CEO approval screens.
+              Enter the total amount being requested.
             </p>
           </div>
         )}
 
-        {/* Payroll mode: employee search + entries table */}
-        {isPayroll && (
+        {/* Payroll (per-employee) */}
+        {isPayroll && payrollMode === "employees" && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Search & Add Employees *</label>
 
@@ -457,9 +551,9 @@ export default function CopperBookForm({ user, allEmployees = [], onCreated }) {
           <input
             className="tk-input"
             placeholder={
-              isGeneralExpense
-                ? "e.g. Office supplies reimbursement"
-                : "e.g. Monthly payroll for October 2026"
+              isPayroll
+                ? "e.g. Monthly payroll for October 2026"
+                : "e.g. Office supplies reimbursement"
             }
             value={purpose}
             onChange={(e) => setPurpose(e.target.value)}

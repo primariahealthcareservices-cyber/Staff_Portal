@@ -1,7 +1,6 @@
 // frontend/src/pages/shared/CopperBookTable.jsx
 import { useEffect, useState, useCallback } from "react";
 
-// ✅ env-based API base — works in dev + prod
 const API = import.meta.env.VITE_API_URL || "/api";
 
 const STATUS_LABEL = {
@@ -43,6 +42,14 @@ function fmtDate(d) {
 function fmtMoney(v) {
   const n = Number(v || 0);
   return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function resolveAmount(r) {
+  if (r.amount != null && r.amount !== "") return Number(r.amount);
+  if (r.is_payroll && r.employee_entries?.length) {
+    return r.employee_entries.reduce((s, e) => s + Number(e.total_amount || 0), 0);
+  }
+  return null;
 }
 
 export default function CopperBookTable({ user, mode = "mine" }) {
@@ -155,6 +162,7 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                 <th>Department</th>
                 <th>Assignee(s)</th>
                 {mode === "inbox" && <th>Raised By</th>}
+                <th>Amount</th>
                 <th>Status</th>
                 <th>Last Action</th>
                 <th>Created</th>
@@ -166,6 +174,7 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                   r.ceo_action_at ? `CEO · ${r.ceo_action_by || ""}` :
                   r.finance_action_at ? `Finance · ${r.finance_action_by || ""}` :
                   "—";
+                const amt = resolveAmount(r);
                 return (
                   <tr key={r.id} onClick={() => setOpenId(r.id)} style={{ cursor: "pointer" }}>
                     <td>
@@ -188,10 +197,15 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                       {r.assignee_names && r.assignee_names.length
                         ? r.assignee_names.join(", ")
                         : <span style={{ color: "#98a2b3" }}>
-                            {r.is_payroll ? "Payroll" : "Whole Department"}
+                            {r.is_payroll
+                              ? (r.employee_entries?.length ? "Payroll" : "Payroll (General)")
+                              : "Whole Department"}
                           </span>}
                     </td>
                     {mode === "inbox" && <td>{r.raised_by_name}</td>}
+                    <td style={{ fontWeight: 600 }}>
+                      {amt != null ? fmtMoney(amt) : "—"}
+                    </td>
                     <td>
                       <span
                         className="tk-badge"
@@ -255,10 +269,18 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                     </div>
                   </div>
                   <div className="tk-detail-item">
+                    <div className="tk-detail-label">Amount</div>
+                    <div className="tk-detail-value" style={{ fontWeight: 700 }}>
+                      {resolveAmount(detail) != null ? fmtMoney(resolveAmount(detail)) : "—"}
+                    </div>
+                  </div>
+                  <div className="tk-detail-item">
                     <div className="tk-detail-label">Route</div>
                     <div className="tk-detail-value">
                       {detail.is_payroll
-                        ? "Payroll (per-employee)"
+                        ? (detail.employee_entries?.length
+                            ? "Payroll (per-employee)"
+                            : "Payroll (general expense)")
                         : (detail.assignee_names && detail.assignee_names.length
                             ? detail.assignee_names.join(", ")
                             : "Whole Department")}
@@ -286,7 +308,6 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                   </div>
                 )}
 
-                {/* ✅ NEW — Payroll employee entries table */}
                 {detail.is_payroll && detail.employee_entries?.length > 0 && (
                   <div style={{ marginTop: 16 }}>
                     <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 6 }}>
@@ -359,7 +380,6 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                   </div>
                 )}
 
-                {/* Timeline */}
                 <div style={{ marginTop: 16 }}>
                   <div className="tk-detail-label">Approval Trail</div>
                   <div style={{ fontSize: 13, color: "#334155", lineHeight: 1.7 }}>

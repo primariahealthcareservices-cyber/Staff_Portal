@@ -10,6 +10,7 @@ class CopperBookRequest(db.Model):
     request_number = db.Column(db.String(30), unique=True, nullable=False)
     remote_id = db.Column(db.Integer, nullable=True)
     department = db.Column(db.String(50), nullable=False)
+    category = db.Column(db.String(80), nullable=True)
     assignee_mode = db.Column(db.String(20), nullable=False, default="department")
     raised_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     purpose = db.Column(db.String(255), nullable=False)
