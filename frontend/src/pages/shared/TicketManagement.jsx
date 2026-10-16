@@ -33,13 +33,10 @@ const PRIORITY_LABEL = { low: "Low", medium: "Medium", high: "High", urgent: "Cr
 const ASSIGN_MODES = { DEPARTMENT: "department", EMPLOYEE: "employee" };
 const MAX_ASSIGNEES = 2;
 
-// ── CopperBook access control ───────────────────────────────────
-// Only these users see the CopperBook tab.
-// - Anyone with role "admin"
-// - The named individuals below (matched by email)
+
 const COPPERBOOK_ACCESS_EMAILS = [
   "lakshmi.pillai@primaria.com",
-  // add more emails here as needed
+
 ];
 
 function canAccessCopperBook(user) {
