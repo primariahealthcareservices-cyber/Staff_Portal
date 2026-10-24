@@ -11,18 +11,16 @@ const DEPARTMENTS = [
   "IT Sales",
   "PCM",
   "Everglades ",
+  "Corporate Management",
 ];
 const PAYROLL_DEPARTMENT = "Office Administration";
+const CORPORATE_DEPARTMENT = "Corporate Management";
 
-// Payroll requests get this category automatically (both payroll modes).
-// Payroll categories (set automatically, no user choice):
-//   - Per-Employee Salaries  → Salary & Payrolls
-//   - General Payroll Expense → General Operations
 const PAYROLL_EMPLOYEE_CATEGORY = "Salary & Payrolls";
 const PAYROLL_GENERAL_CATEGORY = "General Operations";
-// Categories a user can pick for NON-payroll requests.
-const CATEGORIES = [
-  "Corpus Fund", // Corporate: Expenses -> Corpus Fund
+
+const BASE_CATEGORIES = [
+  "Corpus Fund",
   "Referrals & Deposits",
   "Products & Innovation",
   "General Operations",
@@ -32,9 +30,23 @@ const CATEGORIES = [
   "Miscellaneous",
 ];
 
+const DEPT_EXTRA_CATEGORIES = {
+  [CORPORATE_DEPARTMENT]: ["Capital Equity"],
+};
+
 const MAX_FILES = 5;
 const MAX_FILE_MB = 10;
 const SEARCH_LIMIT = 20;
+
+// ── helpers ────────────────────────────────────────────────────────
+function todayISO() {
+  // local YYYY-MM-DD (avoids UTC off-by-one)
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
 
 export default function CopperBookForm({ user, allEmployees, onCreated }) {
   const employees = Array.isArray(allEmployees) ? allEmployees : [];
@@ -46,12 +58,17 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
   const [purpose, setPurpose] = useState("");
   const [description, setDescription] = useState("");
   const [remarks, setRemarks] = useState("");
+
+  // Reference Date: default = today, fully editable
+  const [referenceDate, setReferenceDate] = useState(todayISO());
+  const [referenceDateTouched, setReferenceDateTouched] = useState(false);
+
   const [amount, setAmount] = useState("");
   const [files, setFiles] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState({ text: "", ok: true });
 
-  const [payrollMode, setPayrollMode] = useState("employees"); // "employees" | "general"
+  const [payrollMode, setPayrollMode] = useState("employees");
 
   const [employeeEntries, setEmployeeEntries] = useState([]);
   const [employeeSearch, setEmployeeSearch] = useState("");
@@ -60,6 +77,11 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
 
   const isPayroll = department === PAYROLL_DEPARTMENT;
   const needsAmount = !(isPayroll && payrollMode === "employees");
+
+  const availableCategories = useMemo(() => {
+    const extra = DEPT_EXTRA_CATEGORIES[department] || [];
+    return [...BASE_CATEGORIES, ...extra];
+  }, [department]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(employeeSearch), 250);
@@ -104,6 +126,8 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
     setAmount("");
     setPayrollMode("employees");
     setMsg({ text: "", ok: true });
+    // If user hasn't manually changed the reference date, keep it as today
+    if (!referenceDateTouched) setReferenceDate(todayISO());
   }
 
   function pickAssignMode(mode) {
@@ -175,6 +199,11 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
     setFiles(list.slice(0, MAX_FILES));
   }
 
+  function resetReferenceDateToToday() {
+    setReferenceDate(todayISO());
+    setReferenceDateTouched(false);
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setMsg({ text: "", ok: true });
@@ -209,18 +238,22 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
 
     const fd = new FormData();
     fd.append("department", department);
-fd.append(
-  "category",
-  isPayroll
-    ? (payrollMode === "general" ? PAYROLL_GENERAL_CATEGORY : PAYROLL_EMPLOYEE_CATEGORY)
-    : category
-);    fd.append("assignee_mode", isPayroll ? "department" : assignMode);
+    fd.append(
+      "category",
+      isPayroll
+        ? (payrollMode === "general" ? PAYROLL_GENERAL_CATEGORY : PAYROLL_EMPLOYEE_CATEGORY)
+        : category
+    );
+    fd.append("assignee_mode", isPayroll ? "department" : assignMode);
     if (!isPayroll && assignMode === "employee") {
       assigneeIds.forEach((id) => fd.append("assignee_ids", id));
     }
     fd.append("purpose", purpose.trim());
     fd.append("description", description.trim());
     fd.append("remarks", remarks.trim());
+
+    // Reference date: always send (defaults to today if user never touched it)
+    fd.append("reference_date", referenceDate || todayISO());
 
     if (needsAmount) fd.append("amount", String(parseFloat(amount)));
 
@@ -272,6 +305,8 @@ fd.append(
       setPurpose("");
       setDescription("");
       setRemarks("");
+      setReferenceDate(todayISO()); // reset to today
+      setReferenceDateTouched(false);
       setAmount("");
       setFiles([]);
       setPayrollMode("employees");
@@ -311,7 +346,7 @@ fd.append(
           </div>
         </div>
 
-        {/* Office Administration — payroll type toggle */}
+        {/* Payroll toggle */}
         {isPayroll && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Payroll Type *</label>
@@ -331,19 +366,19 @@ fd.append(
                 💰 General Payroll Expense
               </button>
             </div>
-           <p style={{ fontSize: 12, color: "#667085", margin: "8px 0 0" }}>
-  Category:{" "}
-  <b>
-    {payrollMode === "general"
-      ? PAYROLL_GENERAL_CATEGORY
-      : PAYROLL_EMPLOYEE_CATEGORY}
-  </b>{" "}
-  (set automatically)
-</p>
+            <p style={{ fontSize: 12, color: "#667085", margin: "8px 0 0" }}>
+              Category:{" "}
+              <b>
+                {payrollMode === "general"
+                  ? PAYROLL_GENERAL_CATEGORY
+                  : PAYROLL_EMPLOYEE_CATEGORY}
+              </b>{" "}
+              (set automatically)
+            </p>
           </div>
         )}
 
-        {/* Category — non-payroll only */}
+        {/* Category */}
         {department && !isPayroll && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Category *</label>
@@ -353,16 +388,21 @@ fd.append(
               onChange={(e) => setCategory(e.target.value)}
             >
               <option value="">Select category…</option>
-              {CATEGORIES.map((c) => (
+              {availableCategories.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
               ))}
             </select>
+            {department === CORPORATE_DEPARTMENT && (
+              <p style={{ fontSize: 12, color: "#667085", margin: "6px 0 0" }}>
+                <b>Capital Equity</b> is available for Corporate Management requests.
+              </p>
+            )}
           </div>
         )}
 
-        {/* Non-payroll: assignee mode */}
+        {/* Route To */}
         {department && !isPayroll && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Route To *</label>
@@ -399,7 +439,37 @@ fd.append(
           </div>
         )}
 
-        {/* Amount — for all departments except per-employee payroll */}
+        {/* Reference Date — defaults to today, editable */}
+        {department && (
+          <div className="tk-form-group full" style={{ marginBottom: 16 }}>
+            <label className="tk-label">Reference Date</label>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                className="tk-input"
+                type="date"
+                value={referenceDate}
+                onChange={(e) => {
+                  setReferenceDate(e.target.value);
+                  setReferenceDateTouched(true);
+                }}
+              />
+              <button
+                type="button"
+                className="tk-btn tk-btn-secondary"
+                onClick={resetReferenceDateToToday}
+                title="Reset to today's date"
+              >
+                Today
+              </button>
+            </div>
+            <p style={{ fontSize: 12, color: "#667085", margin: "6px 0 0" }}>
+              Defaults to today ({todayISO()}). Change it if this request refers to another date
+              (e.g. invoice date, billing period, event date).
+            </p>
+          </div>
+        )}
+
+        {/* Amount */}
         {needsAmount && department && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Amount (₹) *</label>
@@ -418,7 +488,7 @@ fd.append(
           </div>
         )}
 
-        {/* Payroll (per-employee) */}
+        {/* Payroll employees */}
         {isPayroll && payrollMode === "employees" && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Search & Add Employees *</label>

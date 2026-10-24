@@ -163,6 +163,7 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                 <th>Assignee(s)</th>
                 {mode === "inbox" && <th>Raised By</th>}
                 <th>Amount</th>
+                <th>Reference Date</th>
                 <th>Status</th>
                 <th>Last Action</th>
                 <th>Created</th>
@@ -205,6 +206,9 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                     {mode === "inbox" && <td>{r.raised_by_name}</td>}
                     <td style={{ fontWeight: 600 }}>
                       {amt != null ? fmtMoney(amt) : "—"}
+                    </td>
+                    <td style={{ fontSize: 12.5, color: "#475569" }}>
+                      {r.reference_date ? fmtDate(r.reference_date) : "—"}
                     </td>
                     <td>
                       <span
@@ -284,6 +288,12 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                         : (detail.assignee_names && detail.assignee_names.length
                             ? detail.assignee_names.join(", ")
                             : "Whole Department")}
+                    </div>
+                  </div>
+                  <div className="tk-detail-item">
+                    <div className="tk-detail-label">Reference Date</div>
+                    <div className="tk-detail-value">
+                      {detail.reference_date ? fmtDate(detail.reference_date) : "—"}
                     </div>
                   </div>
                   <div className="tk-detail-item">

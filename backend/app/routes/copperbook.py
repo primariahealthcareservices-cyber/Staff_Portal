@@ -18,6 +18,7 @@ from app.email_templates import send_branded_email
 
 copperbook_bp = Blueprint("copperbook", __name__)
 
+# ─── Departments ───────────────────────────────────────────────────────────
 DEPARTMENTS = (
     "Office Administration",
     "CareDx",
@@ -26,8 +27,18 @@ DEPARTMENTS = (
     "IT Sales",
     "PCM",
     "Everglades (Pharmacy)",
+    "Corporate Management",     # ← NEW
 )
+# The form sends "Everglades " (with a trailing space) while this list says
+# "Everglades (Pharmacy)". Map the short name onto the canonical one so the
+# request is not rejected as "Invalid department."
+DEPARTMENT_ALIASES = {
+    "Everglades": "Everglades (Pharmacy)",
+}
 PAYROLL_DEPARTMENT = "Office Administration"
+
+# The one department that can use the "Capital Equity" category
+CORPORATE_DEPARTMENT = "Corporate Management"
 
 # Payroll categories:
 #   - Per-employee payroll (rows per employee) → Salary & Payrolls
@@ -35,9 +46,9 @@ PAYROLL_DEPARTMENT = "Office Administration"
 PAYROLL_EMPLOYEE_CATEGORY = "Salary & Payrolls"
 PAYROLL_GENERAL_CATEGORY = "General Operations"
 
-# Categories selectable for NON-payroll requests.
-CATEGORIES = (
-    "Corpus Fund",              # Corporate: Expenses -> Corpus Fund
+# Base categories selectable for NON-payroll requests.
+BASE_CATEGORIES = (
+    "Corpus Fund",
     "Referrals & Deposits",
     "Products & Innovation",
     "General Operations",
@@ -46,6 +57,17 @@ CATEGORIES = (
     "Travel & Hospitality",
     "Miscellaneous",
 )
+
+# Extra categories only available to specific departments.
+DEPT_EXTRA_CATEGORIES = {
+    CORPORATE_DEPARTMENT: ("Capital Equity",),   # ← NEW
+}
+
+
+def allowed_categories(department: str):
+    """Return the set of valid categories for the given department."""
+    return set(BASE_CATEGORIES) | set(DEPT_EXTRA_CATEGORIES.get(department, ()))
+
 
 MAX_BYTES = 10 * 1024 * 1024
 
@@ -142,7 +164,7 @@ def _serialize(r, include_files=False):
         "request_number": r.request_number,
         "remote_id": r.remote_id,
         "department": r.department,
-        "business_unit": r.department,  # Department == Business Unit
+        "business_unit": r.department,
         "category": r.category,
         "assignee_mode": r.assignee_mode,
         "assignee_names": [a.user.name for a in r.assignees if a.user],
@@ -154,6 +176,12 @@ def _serialize(r, include_files=False):
         "status": r.status,
         "is_payroll": bool(r.is_payroll),
         "amount": _request_amount(r),
+        # ← NEW: expose reference_date (safe even if model lacks the attribute,
+        # thanks to getattr fallback)
+        "reference_date": (
+            r.reference_date.isoformat()
+            if getattr(r, "reference_date", None) else None
+        ),
         "finance_action_by": r.finance_action_by,
         "finance_action_at": r.finance_action_at.isoformat() if r.finance_action_at else None,
         "finance_remarks": r.finance_remarks,
@@ -179,6 +207,101 @@ def _fmt_dt(dt):
     return dt.strftime("%d %b %Y, %I:%M %p") if dt else "—"
 
 
+def _parse_reference_date():
+    """Parse optional reference_date from form. Returns (date_obj | None, error_str | None)."""
+    raw = (request.form.get("reference_date") or "").strip()
+    if not raw:
+        return None, None
+    try:
+        # Accept YYYY-MM-DD (from <input type="date">)
+        return datetime.strptime(raw, "%Y-%m-%d").date(), None
+    except ValueError:
+        return None, "Invalid reference_date format (expected YYYY-MM-DD)."
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Push a request to FinanceHub (Billing Portal)
+#
+# Reused by /create (first attempt) and by the resync endpoints (retry).
+# Returns (ok: bool, message: str). NEVER raises, but now LOGS the real
+# reason when FinanceHub refuses the request, so failures are visible.
+# ─────────────────────────────────────────────────────────────────────
+def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
+    financehub_base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    financehub_token = current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or ""
+
+    if not financehub_base or not financehub_token:
+        msg = ("FINANCEHUB_BASE_URL and/or FINANCEHUB_SERVICE_TOKEN is not set "
+               "in the Staff Portal config, so nothing was sent to FinanceHub.")
+        print(f"[copperbook] push SKIPPED for {req.request_number}: {msg}")
+        return False, msg
+
+    try:
+        files = [
+            ("attachments", (a.filename, a.file_data, a.mimetype))
+            for a in req.attachments
+        ]
+        for idx, emp in enumerate(req.employee_entries):
+            if emp.attachment_data and emp.attachment_filename:
+                files.append(
+                    (f"employee_file_{idx}",
+                     (emp.attachment_original_name or emp.attachment_filename,
+                      emp.attachment_data,
+                      emp.attachment_mimetype or "application/octet-stream"))
+                )
+
+        payload = json.dumps([_entry_to_dict(e) for e in req.employee_entries])
+        data_payload = {
+            "remote_id": req.id,
+            "request_number": req.request_number,
+            "department": req.department,
+            "category": req.category or "",
+            "assignee_mode": req.assignee_mode,
+            "assignee_names": ", ".join(assignee_names),
+            "raised_by_name": user.name if user else "",
+            "raised_by_email": user.email if user else "",
+            "purpose": req.purpose,
+            "description": req.description,
+            "remarks": req.remarks or "",
+            "is_payroll": "1" if req.is_payroll else "0",
+            "payroll_mode": payroll_mode if req.is_payroll else "",
+            "employee_entries": payload,
+        }
+        # Forward reference_date to FinanceHub too (if present)
+        ref = getattr(req, "reference_date", None)
+        if ref is not None:
+            data_payload["reference_date"] = ref.isoformat()
+        amt = _request_amount(req)
+        if amt is not None:
+            data_payload["amount"] = str(amt)
+
+        resp = requests.post(
+            f"{financehub_base}/api/copperbook/intake",
+            data=data_payload,
+            files=files,
+            headers={"X-Service-Token": financehub_token},
+            timeout=15,
+        )
+        print(f"[copperbook] push {req.request_number} → financehub {resp.status_code}")
+
+        if resp.ok:
+            try:
+                req.remote_id = resp.json().get("id")
+            except ValueError:
+                pass
+            db.session.commit()
+            return True, "ok"
+
+        body = (resp.text or "")[:500]
+        print(f"[copperbook] push FAILED for {req.request_number}: "
+              f"HTTP {resp.status_code} — {body}")
+        return False, f"FinanceHub responded {resp.status_code}: {body}"
+
+    except Exception as e:
+        print(f"[copperbook] push to financehub failed for {req.request_number}:", e)
+        return False, str(e)
+
+
 # ─────────────────────────────────────────────────────────────────────
 # Diagnostics
 # ─────────────────────────────────────────────────────────────────────
@@ -192,6 +315,38 @@ def sync_ping():
         "expected_token_set": bool(expected),
         "match": (expected or "") == (got or ""),
     }), 200
+
+
+@copperbook_bp.route("/financehub-check", methods=["GET", "OPTIONS"])
+@jwt_required()
+def financehub_check():
+    """Admin-only: tests the Staff Portal → FinanceHub connection and token."""
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role != "admin":
+        return jsonify({"error": "Admin only."}), 403
+
+    base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or ""
+    out = {"base_url": base or None, "token_set": bool(token)}
+    if not base or not token:
+        out["ok"] = False
+        out["problem"] = "FINANCEHUB_BASE_URL or FINANCEHUB_SERVICE_TOKEN missing in Staff Portal config."
+        return jsonify(out), 200
+    try:
+        r = requests.get(
+            f"{base}/api/copperbook/intake-ping",
+            headers={"X-Service-Token": token},
+            timeout=8,
+        )
+        out["status_code"] = r.status_code
+        out["response"] = (r.text or "")[:300]
+        out["ok"] = r.ok
+    except Exception as e:
+        out["ok"] = False
+        out["problem"] = f"Could not reach FinanceHub: {e}"
+    return jsonify(out), 200
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -210,6 +365,7 @@ def create():
             return jsonify({"error": "User not found"}), 404
 
         dept = (request.form.get("department") or "").strip()
+        dept = DEPARTMENT_ALIASES.get(dept, dept)   # "Everglades" → "Everglades (Pharmacy)"
         category = (request.form.get("category") or "").strip()
         mode = (request.form.get("assignee_mode") or "department").strip()
         purpose = (request.form.get("purpose") or "").strip()
@@ -220,6 +376,11 @@ def create():
 
         is_payroll = dept == PAYROLL_DEPARTMENT
         per_employee_payroll = is_payroll and payroll_mode == "employees"
+
+        # ── Parse reference_date (optional) ──
+        reference_date, ref_err = _parse_reference_date()
+        if ref_err:
+            return jsonify({"error": ref_err}), 400
 
         if dept not in DEPARTMENTS:
             return jsonify({"error": "Invalid department."}), 400
@@ -243,7 +404,6 @@ def create():
             emp_ids = [e.get("employee_id") for e in employee_entries if e.get("employee_id")]
             if len(emp_ids) != len(set(emp_ids)):
                 return jsonify({"error": "Duplicate employees detected."}), 400
-            # Grand total = Σ (monthly salary + TD/DA) → stored as the request amount
             try:
                 amount_value = round(sum(
                     float(e.get("monthly_salary") or 0) + float(e.get("td_da") or 0)
@@ -253,7 +413,6 @@ def create():
                 return jsonify({"error": "Invalid salary values."}), 400
             if amount_value <= 0:
                 return jsonify({"error": "Payroll total must be greater than 0."}), 400
-            # Per-employee payroll → Salary & Payrolls
             category = PAYROLL_EMPLOYEE_CATEGORY
         else:
             if not raw_amt:
@@ -266,13 +425,14 @@ def create():
                 return jsonify({"error": "Amount must be greater than 0."}), 400
 
             if is_payroll:
-                # General payroll expense — no employee entries
                 employee_entries = []
-                # ✅ UPDATED — booked under General Operations, not Salary & Payrolls
                 category = PAYROLL_GENERAL_CATEGORY
             else:
-                if category not in CATEGORIES:
-                    return jsonify({"error": "Please select a valid category."}), 400
+                # Validate category against per-department allow-list
+                if category not in allowed_categories(dept):
+                    return jsonify({
+                        "error": f"Category '{category or '(none)'}' is not valid for {dept}."
+                    }), 400
                 if mode not in ("department", "employee"):
                     return jsonify({"error": "Invalid assignee mode."}), 400
                 if mode == "employee" and not assignee_ids:
@@ -292,6 +452,11 @@ def create():
             is_payroll=is_payroll,
             amount=amount_value,
         )
+        # Only set reference_date if the model actually has that column
+        # (prevents AttributeError on old deployments)
+        if hasattr(CopperBookRequest, "reference_date"):
+            req.reference_date = reference_date
+
         db.session.add(req)
         db.session.flush()
         req.request_number = f"CB-{1000 + req.id}"
@@ -354,62 +519,25 @@ def create():
 
         db.session.commit()
 
-        # ── Push to FinanceHub ──────────────────────────────────────
-        financehub_base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
-        financehub_token = current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or ""
-
-        if financehub_base and financehub_token:
-            try:
-                files = [
-                    ("attachments", (a.filename, a.file_data, a.mimetype))
-                    for a in req.attachments
-                ]
-                for idx, emp in enumerate(req.employee_entries):
-                    if emp.attachment_data and emp.attachment_filename:
-                        files.append(
-                            (f"employee_file_{idx}",
-                             (emp.attachment_original_name or emp.attachment_filename,
-                              emp.attachment_data,
-                              emp.attachment_mimetype or "application/octet-stream"))
-                        )
-
-                payload = json.dumps([_entry_to_dict(e) for e in req.employee_entries])
-                data_payload = {
-                    "remote_id": req.id,
-                    "request_number": req.request_number,
-                    "department": req.department,
-                    "category": req.category or "",
-                    "assignee_mode": req.assignee_mode,
-                    "assignee_names": ", ".join(assignee_names),
-                    "raised_by_name": user.name,
-                    "raised_by_email": user.email,
-                    "purpose": req.purpose,
-                    "description": req.description,
-                    "remarks": req.remarks or "",
-                    "is_payroll": "1" if req.is_payroll else "0",
-                    "payroll_mode": payroll_mode if is_payroll else "",
-                    "employee_entries": payload,
-                }
-                # For per-employee payroll this is the grand total
-                if amount_value is not None:
-                    data_payload["amount"] = str(amount_value)
-
-                resp = requests.post(
-                    f"{financehub_base}/api/copperbook/intake",
-                    data=data_payload,
-                    files=files,
-                    headers={"X-Service-Token": financehub_token},
-                    timeout=15,
-                )
-                print(f"[copperbook] push → financehub {resp.status_code}")
-                if resp.ok:
-                    req.remote_id = resp.json().get("id")
-                    db.session.commit()
-            except Exception as e:
-                print("[copperbook] push to financehub failed:", e)
+        # ── Push to FinanceHub (result is now reported, not swallowed) ──
+        sync_ok, sync_msg = _push_to_financehub(
+            req, user, assignee_names, payroll_mode if is_payroll else ""
+        )
 
         # ── Confirmation email to raiser ────────────────────────────
         raised_on = _fmt_dt(req.created_at)
+
+        email_details = {
+            "Request Number": req.request_number,
+            "Department": dept,
+            "Category": category,
+            "Purpose": purpose,
+            "Submitted On": raised_on,
+        }
+        if reference_date is not None:
+            email_details["Reference Date"] = reference_date.strftime("%d %b %Y")
+        if amount_value is not None:
+            email_details["Total Amount"] = _fmt_money(amount_value)
 
         _notify(
             uid,
@@ -418,14 +546,7 @@ def create():
             email_subject=f"CopperBook — Request {req.request_number} Submitted Successfully",
             email_heading="Your CopperBook Request Has Been Submitted",
             email_intro=f"Dear {user.name},\n\nWe have received your request and forwarded it to the Finance team for review.",
-            email_details={
-                "Request Number": req.request_number,
-                "Department": dept,
-                "Category": category,
-                "Purpose": purpose,
-                "Submitted On": raised_on,
-                **({"Total Amount": _fmt_money(amount_value)} if amount_value is not None else {}),
-            },
+            email_details=email_details,
             email_message=(
                 "No action is required from your side at this time. "
                 "You will receive a follow-up email as soon as the Finance team or the CEO records a decision."
@@ -443,6 +564,16 @@ def create():
                 emp = User.query.get(int(aid))
                 if not emp:
                     continue
+                assignee_details = {
+                    "Request Number": req.request_number,
+                    "From": user.name,
+                    "Department": dept,
+                    "Category": category,
+                    "Purpose": purpose,
+                    "Submitted On": raised_on,
+                }
+                if reference_date is not None:
+                    assignee_details["Reference Date"] = reference_date.strftime("%d %b %Y")
                 _notify(
                     emp.id,
                     f"New CopperBook {req.request_number}: {purpose}",
@@ -450,14 +581,7 @@ def create():
                     email_subject=f"CopperBook — New Request {req.request_number} Assigned to You",
                     email_heading="A New CopperBook Request Has Been Assigned to You",
                     email_intro=f"Dear {emp.name},\n\n{user.name} has routed a CopperBook request to you for review.",
-                    email_details={
-                        "Request Number": req.request_number,
-                        "From": user.name,
-                        "Department": dept,
-                        "Category": category,
-                        "Purpose": purpose,
-                        "Submitted On": raised_on,
-                    },
+                    email_details=assignee_details,
                     email_message=(
                         "Please log in to the Staff Portal at your earliest convenience "
                         "to review the request and record the appropriate action."
@@ -468,6 +592,16 @@ def create():
             for u in User.query.filter_by(department=dept, is_active=True).all():
                 if u.id == uid:
                     continue
+                dept_details = {
+                    "Request Number": req.request_number,
+                    "From": user.name,
+                    "Department": dept,
+                    "Category": category,
+                    "Purpose": purpose,
+                    "Submitted On": raised_on,
+                }
+                if reference_date is not None:
+                    dept_details["Reference Date"] = reference_date.strftime("%d %b %Y")
                 _notify(
                     u.id,
                     f"New {dept} CopperBook {req.request_number}: {purpose}",
@@ -475,14 +609,7 @@ def create():
                     email_subject=f"CopperBook — New {dept} Department Request {req.request_number}",
                     email_heading=f"New {dept} Department CopperBook Request",
                     email_intro=f"Dear {u.name},\n\nA new department-wide CopperBook request has been raised for the {dept} team.",
-                    email_details={
-                        "Request Number": req.request_number,
-                        "From": user.name,
-                        "Department": dept,
-                        "Category": category,
-                        "Purpose": purpose,
-                        "Submitted On": raised_on,
-                    },
+                    email_details=dept_details,
                     email_message=(
                         "Please log in to the Staff Portal to view the full details. "
                         "Any member of your department may pick up and progress this request."
@@ -492,16 +619,71 @@ def create():
 
         db.session.commit()
 
-        return jsonify({
+        resp_body = {
             "message": "Submitted.",
             "id": req.id,
             "request_number": req.request_number,
-        }), 201
+            "financehub_synced": bool(sync_ok),
+        }
+        if not sync_ok:
+            resp_body["financehub_message"] = sync_msg
+        return jsonify(resp_body), 201
 
     except Exception as e:
         db.session.rollback()
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
+
+
+# ─────────────────────────────────────────────────────────────────────
+# RESYNC — re-send requests that never reached FinanceHub
+# A request that FinanceHub accepted has remote_id set; remote_id IS NULL
+# means the push failed (wrong token, FinanceHub down, DB error, ...).
+# FinanceHub's intake is idempotent, so retrying is always safe.
+# ─────────────────────────────────────────────────────────────────────
+def _resync_one(req):
+    user = req.raised_by
+    names = [a.user.name for a in req.assignees if a.user]
+    mode = "employees" if (req.is_payroll and req.employee_entries) else ("general" if req.is_payroll else "")
+    return _push_to_financehub(req, user, names, mode)
+
+
+@copperbook_bp.route("/resync/<int:rid>", methods=["POST", "OPTIONS"])
+@jwt_required()
+def resync_one(rid):
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role != "admin":
+        return jsonify({"error": "Admin only."}), 403
+    req = CopperBookRequest.query.get_or_404(rid)
+    ok, msg = _resync_one(req)
+    return jsonify({"request_number": req.request_number, "synced": ok, "message": msg}), (200 if ok else 502)
+
+
+@copperbook_bp.route("/resync-pending", methods=["POST", "OPTIONS"])
+@jwt_required()
+def resync_pending():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role != "admin":
+        return jsonify({"error": "Admin only."}), 403
+
+    pending = (CopperBookRequest.query
+               .filter(CopperBookRequest.remote_id.is_(None))
+               .order_by(CopperBookRequest.id.asc()).all())
+    results = []
+    for req in pending:
+        ok, msg = _resync_one(req)
+        results.append({"request_number": req.request_number, "synced": ok,
+                        "message": None if ok else msg})
+    return jsonify({
+        "attempted": len(results),
+        "synced": sum(1 for r in results if r["synced"]),
+        "failed": sum(1 for r in results if not r["synced"]),
+        "results": results,
+    }), 200
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -579,7 +761,60 @@ def download_employee_attachment(entry_id):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# SYNC — called by FinanceHub whenever a decision is made
+# EDIT SYNC — apply an edit that was made in the Billing Portal (FinanceHub)
+# Updates the same fields here (including the reference date) so both
+# portals always show the same data. No status e-mails are sent for edits.
+# ─────────────────────────────────────────────────────────────────────
+def _apply_financehub_edit(req, data):
+    # Department (map short names like "Everglades" to the canonical one)
+    dept = (data.get("department") or "").strip()
+    if dept:
+        dept = DEPARTMENT_ALIASES.get(dept, dept)
+        if dept in DEPARTMENTS:
+            req.department = dept
+
+    # Category (payroll categories are fixed)
+    if not req.is_payroll:
+        cat = (data.get("category") or "").strip()
+        if cat:
+            req.category = cat
+
+    purpose = (data.get("purpose") or "").strip()
+    if purpose:
+        req.purpose = purpose
+
+    description = (data.get("description") or "").strip()
+    if description:
+        req.description = description
+
+    if "remarks" in data:
+        req.remarks = (data.get("remarks") or "").strip() or None
+
+    # Amount (payroll amount comes from the employee entries)
+    if not req.is_payroll and data.get("amount") not in (None, ""):
+        try:
+            amt = float(data.get("amount"))
+            if amt > 0:
+                req.amount = amt
+        except (TypeError, ValueError):
+            pass
+
+    # Reference date
+    raw_ref = (data.get("reference_date") or "")
+    raw_ref = str(raw_ref).strip()[:10]
+    if raw_ref and hasattr(CopperBookRequest, "reference_date"):
+        try:
+            req.reference_date = datetime.strptime(raw_ref, "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"error": "Invalid reference_date (YYYY-MM-DD)."}), 400
+
+    db.session.commit()
+    print(f"[copperbook/sync] {req.request_number}: edit applied from FinanceHub")
+    return jsonify({"message": "Edit synced.", "request": _serialize(req)}), 200
+
+
+# ─────────────────────────────────────────────────────────────────────
+# SYNC — called by FinanceHub whenever a decision is made (or a request is edited)
 # ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/sync", methods=["POST", "OPTIONS"])
 def sync_from_financehub():
@@ -595,18 +830,24 @@ def sync_from_financehub():
     try:
         data = request.get_json(silent=True) or {}
         remote_id = data.get("remote_id")
-        if not remote_id:
+        request_number = (data.get("request_number") or "").strip()
+        if not remote_id and not request_number:
             return jsonify({"error": "remote_id required"}), 400
 
-        req = CopperBookRequest.query.get(remote_id)
+        req = CopperBookRequest.query.get(remote_id) if remote_id else None
+        if req is None and request_number:
+            req = CopperBookRequest.query.filter_by(request_number=request_number).first()
         if not req:
             return jsonify({"error": f"No CopperBookRequest id={remote_id}"}), 404
+
+        # ── Edit made in the Billing Portal → mirror it, no status e-mails ──
+        if data.get("event") == "edit":
+            return _apply_financehub_edit(req, data)
 
         old_status = req.status
         if data.get("status"):
             req.status = data["status"]
 
-        # Timestamps only move when the acting person changes (no drift on re-sync)
         if data.get("finance_action_by"):
             if req.finance_action_by != data["finance_action_by"] or not req.finance_action_at:
                 req.finance_action_at = datetime.utcnow()
@@ -620,9 +861,8 @@ def sync_from_financehub():
         if data.get("ceo_remarks"):
             req.ceo_remarks = data["ceo_remarks"]
 
-        # Billing's entry IDs are NOT our IDs → match by employee within this request.
         updated_entries = data.get("employee_entries") or []
-        changed_entries = []  # entries whose status actually changed to approved/rejected
+        changed_entries = []
         for upd in updated_entries:
             emp_id = upd.get("employee_id")
             if not emp_id:
@@ -663,6 +903,8 @@ def sync_from_financehub():
                 "Purpose": req.purpose,
                 "Current Status": status_label,
             }
+            if getattr(req, "reference_date", None):
+                base_details["Reference Date"] = req.reference_date.strftime("%d %b %Y")
             if req.amount is not None:
                 base_details["Amount"] = _fmt_money(req.amount)
             if req.finance_action_by:
@@ -695,7 +937,6 @@ def sync_from_financehub():
                 email_closing="Thank you.\n\nBest regards,\nPrimaria HealthCare Services",
             )
 
-        # Notify each employee only when THEIR entry actually changed
         for entry in changed_entries:
             if not entry.employee_id or entry.employee_id == req.raised_by_id:
                 continue

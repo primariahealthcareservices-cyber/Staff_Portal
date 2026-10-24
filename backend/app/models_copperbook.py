@@ -19,6 +19,11 @@ class CopperBookRequest(db.Model):
     status = db.Column(db.String(30), nullable=False, default="pending")
     is_payroll = db.Column(db.Boolean, default=False)
     amount = db.Column(db.Numeric(14, 2), nullable=True)
+
+    # ✅ NEW — optional reference date (defaults handled client-side to today,
+    # user can override). Stored as a proper DATE so it sorts/filters correctly.
+    reference_date = db.Column(db.Date, nullable=True)
+
     finance_action_by = db.Column(db.String(150), nullable=True)
     finance_action_at = db.Column(db.DateTime, nullable=True)
     finance_remarks = db.Column(db.Text, nullable=True)
@@ -68,7 +73,7 @@ class CopperBookEmployeeEntry(db.Model):
     remarks = db.Column(db.Text, nullable=True)
     action_by = db.Column(db.String(150), nullable=True)
     action_at = db.Column(db.DateTime, nullable=True)
-    # ✅ NEW — per-employee file attachment (stored as bytes so it travels to FinanceHub)
+    # per-employee file attachment (stored as bytes so it travels to FinanceHub)
     attachment_data = db.Column(db.LargeBinary, nullable=True)
     attachment_filename = db.Column(db.String(255), nullable=True)
     attachment_original_name = db.Column(db.String(255), nullable=True)
