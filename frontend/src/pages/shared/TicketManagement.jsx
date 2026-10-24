@@ -3,7 +3,7 @@ import "./TicketManagement.css";
 import CopperBookForm from "./CopperBookForm";
 import CopperBookTable from "./CopperBookTable";
 
-const API = "http://localhost:5000/api";
+const API = "/api";
 
 function authHeaders() {
   const token = localStorage.getItem("token");
@@ -35,7 +35,7 @@ const MAX_ASSIGNEES = 2;
 
 
 const COPPERBOOK_ACCESS_EMAILS = [
-  "lakshmi.pillai@primaria.com",
+  "kishorem@primariacare.com",
 
 ];
 
