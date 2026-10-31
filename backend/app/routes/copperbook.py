@@ -27,26 +27,17 @@ DEPARTMENTS = (
     "IT Sales",
     "PCM",
     "Everglades (Pharmacy)",
-    "Corporate Management",     # ← NEW
+    "Corporate Management",
 )
-# The form sends "Everglades " (with a trailing space) while this list says
-# "Everglades (Pharmacy)". Map the short name onto the canonical one so the
-# request is not rejected as "Invalid department."
 DEPARTMENT_ALIASES = {
     "Everglades": "Everglades (Pharmacy)",
 }
 PAYROLL_DEPARTMENT = "Office Administration"
-
-# The one department that can use the "Capital Equity" category
 CORPORATE_DEPARTMENT = "Corporate Management"
 
-# Payroll categories:
-#   - Per-employee payroll (rows per employee) → Salary & Payrolls
-#   - General payroll expense (single lump sum) → General Operations
 PAYROLL_EMPLOYEE_CATEGORY = "Salary & Payrolls"
 PAYROLL_GENERAL_CATEGORY = "General Operations"
 
-# Base categories selectable for NON-payroll requests.
 BASE_CATEGORIES = (
     "Corpus Fund",
     "Referrals & Deposits",
@@ -58,14 +49,12 @@ BASE_CATEGORIES = (
     "Miscellaneous",
 )
 
-# Extra categories only available to specific departments.
 DEPT_EXTRA_CATEGORIES = {
-    CORPORATE_DEPARTMENT: ("Capital Equity",),   # ← NEW
+    CORPORATE_DEPARTMENT: ("Capital Equity",),
 }
 
 
 def allowed_categories(department: str):
-    """Return the set of valid categories for the given department."""
     return set(BASE_CATEGORIES) | set(DEPT_EXTRA_CATEGORIES.get(department, ()))
 
 
@@ -74,9 +63,6 @@ MAX_BYTES = 10 * 1024 * 1024
 _EMAIL_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cb-mail")
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Notification helper — in-app row + professional branded email
-# ─────────────────────────────────────────────────────────────────────
 def _notify(
     user_id,
     message,
@@ -127,9 +113,6 @@ def _notify(
     _EMAIL_POOL.submit(_send, app)
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Serialization
-# ─────────────────────────────────────────────────────────────────────
 def _entry_to_dict(e, include_file=False):
     data = {
         "id": e.id,
@@ -150,7 +133,6 @@ def _entry_to_dict(e, include_file=False):
 
 
 def _request_amount(r):
-    """Stored amount, or fall back to the sum of payroll entries."""
     if r.amount is not None:
         return float(r.amount)
     if r.is_payroll and r.employee_entries:
@@ -176,8 +158,6 @@ def _serialize(r, include_files=False):
         "status": r.status,
         "is_payroll": bool(r.is_payroll),
         "amount": _request_amount(r),
-        # ← NEW: expose reference_date (safe even if model lacks the attribute,
-        # thanks to getattr fallback)
         "reference_date": (
             r.reference_date.isoformat()
             if getattr(r, "reference_date", None) else None
@@ -208,24 +188,15 @@ def _fmt_dt(dt):
 
 
 def _parse_reference_date():
-    """Parse optional reference_date from form. Returns (date_obj | None, error_str | None)."""
     raw = (request.form.get("reference_date") or "").strip()
     if not raw:
         return None, None
     try:
-        # Accept YYYY-MM-DD (from <input type="date">)
         return datetime.strptime(raw, "%Y-%m-%d").date(), None
     except ValueError:
         return None, "Invalid reference_date format (expected YYYY-MM-DD)."
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Push a request to FinanceHub (Billing Portal)
-#
-# Reused by /create (first attempt) and by the resync endpoints (retry).
-# Returns (ok: bool, message: str). NEVER raises, but now LOGS the real
-# reason when FinanceHub refuses the request, so failures are visible.
-# ─────────────────────────────────────────────────────────────────────
 def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
     financehub_base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
     financehub_token = current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or ""
@@ -267,7 +238,6 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
             "payroll_mode": payroll_mode if req.is_payroll else "",
             "employee_entries": payload,
         }
-        # Forward reference_date to FinanceHub too (if present)
         ref = getattr(req, "reference_date", None)
         if ref is not None:
             data_payload["reference_date"] = ref.isoformat()
@@ -302,9 +272,6 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         return False, str(e)
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Diagnostics
-# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/sync-ping", methods=["GET", "POST", "OPTIONS"])
 def sync_ping():
     if request.method == "OPTIONS":
@@ -320,7 +287,6 @@ def sync_ping():
 @copperbook_bp.route("/financehub-check", methods=["GET", "OPTIONS"])
 @jwt_required()
 def financehub_check():
-    """Admin-only: tests the Staff Portal → FinanceHub connection and token."""
     if request.method == "OPTIONS":
         return ("", 204)
     user = User.query.get(int(get_jwt_identity()))
@@ -349,9 +315,6 @@ def financehub_check():
     return jsonify(out), 200
 
 
-# ─────────────────────────────────────────────────────────────────────
-# CREATE
-# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/create", methods=["POST", "OPTIONS"])
 @jwt_required()
 def create():
@@ -365,7 +328,7 @@ def create():
             return jsonify({"error": "User not found"}), 404
 
         dept = (request.form.get("department") or "").strip()
-        dept = DEPARTMENT_ALIASES.get(dept, dept)   # "Everglades" → "Everglades (Pharmacy)"
+        dept = DEPARTMENT_ALIASES.get(dept, dept)
         category = (request.form.get("category") or "").strip()
         mode = (request.form.get("assignee_mode") or "department").strip()
         purpose = (request.form.get("purpose") or "").strip()
@@ -377,7 +340,6 @@ def create():
         is_payroll = dept == PAYROLL_DEPARTMENT
         per_employee_payroll = is_payroll and payroll_mode == "employees"
 
-        # ── Parse reference_date (optional) ──
         reference_date, ref_err = _parse_reference_date()
         if ref_err:
             return jsonify({"error": ref_err}), 400
@@ -389,7 +351,6 @@ def create():
         if len(description) < 10:
             return jsonify({"error": "Description must be at least 10 characters."}), 400
 
-        # ── Parse employee entries ───────────────────────────────────
         try:
             employee_entries = json.loads(request.form.get("employee_entries") or "[]")
         except Exception:
@@ -428,7 +389,6 @@ def create():
                 employee_entries = []
                 category = PAYROLL_GENERAL_CATEGORY
             else:
-                # Validate category against per-department allow-list
                 if category not in allowed_categories(dept):
                     return jsonify({
                         "error": f"Category '{category or '(none)'}' is not valid for {dept}."
@@ -438,7 +398,6 @@ def create():
                 if mode == "employee" and not assignee_ids:
                     return jsonify({"error": "Select at least one employee."}), 400
 
-        # ── Create the request row ───────────────────────────────────
         req = CopperBookRequest(
             request_number="PENDING",
             department=dept,
@@ -452,8 +411,6 @@ def create():
             is_payroll=is_payroll,
             amount=amount_value,
         )
-        # Only set reference_date if the model actually has that column
-        # (prevents AttributeError on old deployments)
         if hasattr(CopperBookRequest, "reference_date"):
             req.reference_date = reference_date
 
@@ -463,7 +420,6 @@ def create():
 
         assignee_names = []
 
-        # ── Insert employee entries (per-employee payroll only) ─────
         if per_employee_payroll:
             rows = []
             for idx, e in enumerate(employee_entries):
@@ -506,7 +462,6 @@ def create():
                     db.session.add(CopperBookAssignee(request_id=req.id, user_id=emp.id))
                     assignee_names.append(emp.name)
 
-        # ── Generic attachments ─────────────────────────────────────
         for f in request.files.getlist("attachments"):
             if f and f.filename:
                 raw = f.read()
@@ -519,12 +474,10 @@ def create():
 
         db.session.commit()
 
-        # ── Push to FinanceHub (result is now reported, not swallowed) ──
         sync_ok, sync_msg = _push_to_financehub(
             req, user, assignee_names, payroll_mode if is_payroll else ""
         )
 
-        # ── Confirmation email to raiser ────────────────────────────
         raised_on = _fmt_dt(req.created_at)
 
         email_details = {
@@ -558,7 +511,6 @@ def create():
             ),
         )
 
-        # ── Notify assignees / department ───────────────────────────
         if not is_payroll and mode == "employee":
             for aid in assignee_ids:
                 emp = User.query.get(int(aid))
@@ -635,12 +587,6 @@ def create():
         return jsonify({"error": str(e)}), 500
 
 
-# ─────────────────────────────────────────────────────────────────────
-# RESYNC — re-send requests that never reached FinanceHub
-# A request that FinanceHub accepted has remote_id set; remote_id IS NULL
-# means the push failed (wrong token, FinanceHub down, DB error, ...).
-# FinanceHub's intake is idempotent, so retrying is always safe.
-# ─────────────────────────────────────────────────────────────────────
 def _resync_one(req):
     user = req.raised_by
     names = [a.user.name for a in req.assignees if a.user]
@@ -686,9 +632,6 @@ def resync_pending():
     }), 200
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Listings
-# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/my", methods=["GET", "OPTIONS"])
 @jwt_required()
 def my_requests():
@@ -760,20 +703,15 @@ def download_employee_attachment(entry_id):
     )
 
 
-# ─────────────────────────────────────────────────────────────────────
-# EDIT SYNC — apply an edit that was made in the Billing Portal (FinanceHub)
-# Updates the same fields here (including the reference date) so both
-# portals always show the same data. No status e-mails are sent for edits.
-# ─────────────────────────────────────────────────────────────────────
 def _apply_financehub_edit(req, data):
-    # Department (map short names like "Everglades" to the canonical one)
+    # Department
     dept = (data.get("department") or "").strip()
     if dept:
         dept = DEPARTMENT_ALIASES.get(dept, dept)
         if dept in DEPARTMENTS:
             req.department = dept
 
-    # Category (payroll categories are fixed)
+    # Category
     if not req.is_payroll:
         cat = (data.get("category") or "").strip()
         if cat:
@@ -790,12 +728,11 @@ def _apply_financehub_edit(req, data):
     if "remarks" in data:
         req.remarks = (data.get("remarks") or "").strip() or None
 
-    # Amount (payroll amount comes from the employee entries)
-    if not req.is_payroll and data.get("amount") not in (None, ""):
+    # Amount
+    amt = data.get("amount")
+    if amt is not None and amt != "":
         try:
-            amt = float(data.get("amount"))
-            if amt > 0:
-                req.amount = amt
+            req.amount = float(amt)
         except (TypeError, ValueError):
             pass
 
@@ -813,9 +750,6 @@ def _apply_financehub_edit(req, data):
     return jsonify({"message": "Edit synced.", "request": _serialize(req)}), 200
 
 
-# ─────────────────────────────────────────────────────────────────────
-# SYNC — called by FinanceHub whenever a decision is made (or a request is edited)
-# ─────────────────────────────────────────────────────────────────────
 @copperbook_bp.route("/sync", methods=["POST", "OPTIONS"])
 def sync_from_financehub():
     if request.method == "OPTIONS":
@@ -840,7 +774,6 @@ def sync_from_financehub():
         if not req:
             return jsonify({"error": f"No CopperBookRequest id={remote_id}"}), 404
 
-        # ── Edit made in the Billing Portal → mirror it, no status e-mails ──
         if data.get("event") == "edit":
             return _apply_financehub_edit(req, data)
 
