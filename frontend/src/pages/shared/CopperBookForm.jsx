@@ -12,6 +12,7 @@ const DEPARTMENTS = [
   "PCM",
   "Everglades ",
   "Corporate Management",
+  "Dental",
 ];
 const PAYROLL_DEPARTMENT = "Office Administration";
 const CORPORATE_DEPARTMENT = "Corporate Management";
@@ -329,10 +330,17 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
       )}
 
       <form onSubmit={handleSubmit}>
-        {/* Department */}
+        {/* Department — 5 columns × 2 rows (9 departments) */}
         <div className="tk-form-group full" style={{ marginBottom: 16 }}>
           <label className="tk-label">Department (Business Unit) *</label>
-          <div className="tk-dept-grid">
+          <div
+            className="tk-dept-grid"
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+              gap: 8,
+            }}
+          >
             {DEPARTMENTS.map((d) => (
               <button
                 type="button"

@@ -28,6 +28,7 @@ DEPARTMENTS = (
     "PCM",
     "Everglades (Pharmacy)",
     "Corporate Management",
+    "Dental",
 )
 DEPARTMENT_ALIASES = {
     "Everglades": "Everglades (Pharmacy)",
@@ -197,15 +198,30 @@ def _parse_reference_date():
         return None, "Invalid reference_date format (expected YYYY-MM-DD)."
 
 
-def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
-    financehub_base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
-    financehub_token = current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or ""
+# ── FinanceHub / Billing Portal push ──────────────────────────────────────
+def _intake_url():
+    base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    return f"{base}/api/copperbook/intake" if base else None
 
-    if not financehub_base or not financehub_token:
-        msg = ("FINANCEHUB_BASE_URL and/or FINANCEHUB_SERVICE_TOKEN is not set "
-               "in the Staff Portal config, so nothing was sent to FinanceHub.")
+
+def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
+    """
+    Push a CopperBook request to the Billing Portal / FinanceHub.
+    Returns (ok: bool, message: str). Message is intentionally verbose so
+    failures are easy to diagnose from the create response or admin resync.
+    """
+    base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+
+    if not base or not token:
+        missing = []
+        if not base: missing.append("FINANCEHUB_BASE_URL")
+        if not token: missing.append("FINANCEHUB_SERVICE_TOKEN")
+        msg = f"Missing config in Staff Portal: {', '.join(missing)}"
         print(f"[copperbook] push SKIPPED for {req.request_number}: {msg}")
         return False, msg
+
+    url = f"{base}/api/copperbook/intake"
 
     try:
         files = [
@@ -245,14 +261,18 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         if amt is not None:
             data_payload["amount"] = str(amt)
 
+        print(f"[copperbook] push {req.request_number} → {url} "
+              f"(files={len(files)}, token_len={len(token)})")
+
         resp = requests.post(
-            f"{financehub_base}/api/copperbook/intake",
+            url,
             data=data_payload,
             files=files,
-            headers={"X-Service-Token": financehub_token},
-            timeout=15,
+            headers={"X-Service-Token": token},
+            timeout=20,
         )
-        print(f"[copperbook] push {req.request_number} → financehub {resp.status_code}")
+        print(f"[copperbook] push {req.request_number} → financehub "
+              f"{resp.status_code} ({len(resp.content or b'')} bytes)")
 
         if resp.ok:
             try:
@@ -260,18 +280,158 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
             except ValueError:
                 pass
             db.session.commit()
-            return True, "ok"
+            return True, f"ok (HTTP {resp.status_code})"
 
-        body = (resp.text or "")[:500]
-        print(f"[copperbook] push FAILED for {req.request_number}: "
-              f"HTTP {resp.status_code} — {body}")
-        return False, f"FinanceHub responded {resp.status_code}: {body}"
+        body = (resp.text or "")[:800]
+        err = f"Billing Portal returned HTTP {resp.status_code} at {url}: {body}"
+        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
+        return False, err
 
+    except requests.exceptions.Timeout:
+        err = f"Timeout (>20s) reaching {url}"
+        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
+        return False, err
+    except requests.exceptions.ConnectionError as e:
+        err = f"Connection error reaching {url}: {e}"
+        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
+        return False, err
     except Exception as e:
-        print(f"[copperbook] push to financehub failed for {req.request_number}:", e)
-        return False, str(e)
+        err = f"Unexpected error pushing to {url}: {e}"
+        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
+        return False, err
 
 
+# ── Diagnostic / admin helpers ─────────────────────────────────────────────
+@copperbook_bp.route("/config-check", methods=["GET", "OPTIONS"])
+@jwt_required()
+def config_check():
+    """Admin-only. Shows sanitized FinanceHub config + resolved URLs."""
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role != "admin":
+        return jsonify({"error": "Admin only."}), 403
+
+    base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    callback = (current_app.config.get("COPPERBOOK_CALLBACK_TOKEN") or "").strip()
+
+    def _preview(s):
+        if not s: return None
+        return (s[:4] + "…" + s[-4:]) if len(s) >= 10 else "***"
+
+    return jsonify({
+        "FINANCEHUB_BASE_URL": base or None,
+        "FINANCEHUB_BASE_URL_set": bool(base),
+        "FINANCEHUB_SERVICE_TOKEN_set": bool(token),
+        "FINANCEHUB_SERVICE_TOKEN_length": len(token),
+        "FINANCEHUB_SERVICE_TOKEN_preview": _preview(token),
+        "COPPERBOOK_CALLBACK_TOKEN_set": bool(callback),
+        "resolved_intake_url": f"{base}/api/copperbook/intake" if base else None,
+        "resolved_ping_url":   f"{base}/api/copperbook/intake-ping" if base else None,
+    }), 200
+
+
+@copperbook_bp.route("/test-push", methods=["POST", "OPTIONS"])
+@jwt_required()
+def test_push():
+    """
+    Admin-only. Sends a synthetic payload to the Billing Portal intake URL so
+    you can verify connectivity end-to-end WITHOUT creating a real CopperBook.
+    NOTE: this WILL create one test row on the Billing Portal side marked
+    'TEST-PUSH'. Safe to delete there afterwards.
+    """
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role != "admin":
+        return jsonify({"error": "Admin only."}), 403
+
+    base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    url = f"{base}/api/copperbook/intake" if base else None
+
+    diag = {
+        "url": url,
+        "base_url_set": bool(base),
+        "token_set": bool(token),
+        "token_length": len(token),
+    }
+
+    if not base or not token:
+        diag["ok"] = False
+        diag["error"] = "FINANCEHUB_BASE_URL and/or FINANCEHUB_SERVICE_TOKEN not set"
+        return jsonify(diag), 200
+
+    try:
+        test_payload = {
+            "remote_id": "test",
+            "request_number": "TEST-PUSH",
+            "department": "Dental",
+            "category": "Miscellaneous",
+            "assignee_mode": "department",
+            "assignee_names": "Test User",
+            "raised_by_name": user.name,
+            "raised_by_email": user.email,
+            "purpose": "STAFF PORTAL TEST PUSH — please ignore",
+            "description": "Connectivity test from Staff Portal. Safe to delete on Billing Portal side.",
+            "remarks": "",
+            "is_payroll": "0",
+            "payroll_mode": "",
+            "employee_entries": json.dumps([]),
+            "reference_date": datetime.utcnow().date().isoformat(),
+            "amount": "1.00",
+        }
+        resp = requests.post(
+            url,
+            data=test_payload,
+            headers={"X-Service-Token": token},
+            timeout=15,
+        )
+        diag["status_code"] = resp.status_code
+        diag["response_text"] = (resp.text or "")[:1000]
+        diag["ok"] = resp.ok
+        if resp.ok:
+            try:
+                diag["response_json"] = resp.json()
+            except ValueError:
+                pass
+    except Exception as e:
+        diag["ok"] = False
+        diag["error"] = str(e)
+
+    return jsonify(diag), 200
+
+
+@copperbook_bp.route("/unpushed", methods=["GET", "OPTIONS"])
+@jwt_required()
+def unpushed():
+    """Admin-only. List every CopperBook that never reached the Billing Portal."""
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role != "admin":
+        return jsonify({"error": "Admin only."}), 403
+
+    rows = (CopperBookRequest.query
+            .filter(CopperBookRequest.remote_id.is_(None))
+            .order_by(CopperBookRequest.created_at.asc()).all())
+    return jsonify({
+        "count": len(rows),
+        "requests": [
+            {
+                "id": r.id,
+                "request_number": r.request_number,
+                "department": r.department,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "status": r.status,
+            }
+            for r in rows
+        ],
+    }), 200
+
+
+# ── Existing endpoints ────────────────────────────────────────────────────
 @copperbook_bp.route("/sync-ping", methods=["GET", "POST", "OPTIONS"])
 def sync_ping():
     if request.method == "OPTIONS":
@@ -294,20 +454,24 @@ def financehub_check():
         return jsonify({"error": "Admin only."}), 403
 
     base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
-    token = current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or ""
-    out = {"base_url": base or None, "token_set": bool(token)}
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    out = {
+        "base_url": base or None,
+        "token_set": bool(token),
+        "token_length": len(token),
+        "intake_url": f"{base}/api/copperbook/intake" if base else None,
+        "ping_url": f"{base}/api/copperbook/intake-ping" if base else None,
+    }
     if not base or not token:
         out["ok"] = False
         out["problem"] = "FINANCEHUB_BASE_URL or FINANCEHUB_SERVICE_TOKEN missing in Staff Portal config."
         return jsonify(out), 200
     try:
-        r = requests.get(
-            f"{base}/api/copperbook/intake-ping",
-            headers={"X-Service-Token": token},
-            timeout=8,
-        )
+        r = requests.get(out["ping_url"],
+                         headers={"X-Service-Token": token},
+                         timeout=8)
         out["status_code"] = r.status_code
-        out["response"] = (r.text or "")[:300]
+        out["response"] = (r.text or "")[:500]
         out["ok"] = r.ok
     except Exception as e:
         out["ok"] = False
@@ -576,6 +740,7 @@ def create():
             "id": req.id,
             "request_number": req.request_number,
             "financehub_synced": bool(sync_ok),
+            "financehub_intake_url": _intake_url(),
         }
         if not sync_ok:
             resp_body["financehub_message"] = sync_msg
@@ -604,7 +769,12 @@ def resync_one(rid):
         return jsonify({"error": "Admin only."}), 403
     req = CopperBookRequest.query.get_or_404(rid)
     ok, msg = _resync_one(req)
-    return jsonify({"request_number": req.request_number, "synced": ok, "message": msg}), (200 if ok else 502)
+    return jsonify({
+        "request_number": req.request_number,
+        "synced": ok,
+        "message": msg,
+        "intake_url": _intake_url(),
+    }), (200 if ok else 502)
 
 
 @copperbook_bp.route("/resync-pending", methods=["POST", "OPTIONS"])
@@ -628,6 +798,7 @@ def resync_pending():
         "attempted": len(results),
         "synced": sum(1 for r in results if r["synced"]),
         "failed": sum(1 for r in results if not r["synced"]),
+        "intake_url": _intake_url(),
         "results": results,
     }), 200
 
@@ -704,14 +875,12 @@ def download_employee_attachment(entry_id):
 
 
 def _apply_financehub_edit(req, data):
-    # Department
     dept = (data.get("department") or "").strip()
     if dept:
         dept = DEPARTMENT_ALIASES.get(dept, dept)
         if dept in DEPARTMENTS:
             req.department = dept
 
-    # Category
     if not req.is_payroll:
         cat = (data.get("category") or "").strip()
         if cat:
@@ -728,7 +897,6 @@ def _apply_financehub_edit(req, data):
     if "remarks" in data:
         req.remarks = (data.get("remarks") or "").strip() or None
 
-    # Amount
     amt = data.get("amount")
     if amt is not None and amt != "":
         try:
@@ -736,7 +904,6 @@ def _apply_financehub_edit(req, data):
         except (TypeError, ValueError):
             pass
 
-    # Reference date
     raw_ref = (data.get("reference_date") or "")
     raw_ref = str(raw_ref).strip()[:10]
     if raw_ref and hasattr(CopperBookRequest, "reference_date"):
