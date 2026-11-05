@@ -39,6 +39,16 @@ function fmtDate(d) {
   return dt.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
 }
 
+function fmtDateTime(d) {
+  if (!d) return "—";
+  const dt = new Date(d);
+  if (isNaN(dt)) return d;
+  return dt.toLocaleString(undefined, {
+    day: "2-digit", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit",
+  });
+}
+
 function fmtMoney(v) {
   const n = Number(v || 0);
   return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -52,7 +62,16 @@ function resolveAmount(r) {
   return null;
 }
 
-export default function CopperBookTable({ user, mode = "mine" }) {
+// ✅ Fuzzy: strips -, spaces, / so 'cb 1050' / 'cb-1050' / 'cb1050' all match CB-1050
+function normalize(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+// ✅ Digits only: 'cd 1050', 'xyz 1050', '1050' all match CB-1050
+function digitsOnly(s) {
+  return String(s || "").replace(/\D/g, "");
+}
+
+export default function CopperBookTable({ user, mode = "mine", initialOpenId = null }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -73,6 +92,21 @@ export default function CopperBookTable({ user, mode = "mine" }) {
 
   useEffect(() => { load(); }, [load]);
 
+  // ✅ Read ?open=<id> from URL (notification deep-link)
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = Number(params.get("open"));
+      if (fromUrl) setOpenId(fromUrl);
+    } catch { /* ignore */ }
+  }, []);
+
+  // ✅ Prop-based open (if parent passes it)
+  useEffect(() => {
+    if (initialOpenId) setOpenId(initialOpenId);
+  }, [initialOpenId]);
+
+  // Fetch the request detail — works for deleted requests too
   useEffect(() => {
     if (!openId) { setDetail(null); return; }
     setDetailLoading(true);
@@ -81,6 +115,21 @@ export default function CopperBookTable({ user, mode = "mine" }) {
       .then((d) => { setDetail(d); setDetailLoading(false); })
       .catch(() => setDetailLoading(false));
   }, [openId]);
+
+  function closeModal() {
+    setOpenId(null);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("open")) {
+        params.delete("open");
+        const qs = params.toString();
+        window.history.replaceState(
+          {}, "",
+          window.location.pathname + (qs ? `?${qs}` : "")
+        );
+      }
+    } catch { /* ignore */ }
+  }
 
   function downloadAttachment(a) {
     fetch(`${API}/copperbook/attachment/${a.id}`, { headers: authHeadersNoContentType() })
@@ -98,15 +147,21 @@ export default function CopperBookTable({ user, mode = "mine" }) {
 
   const filtered = rows.filter((r) => {
     const matchStatus = statusFilter === "all" || r.status === statusFilter;
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    const qNorm = normalize(q);
+    const qDigits = digitsOnly(q);
+
     const matchSearch =
       !q ||
       r.request_number?.toLowerCase().includes(q) ||
+      (qNorm && normalize(r.request_number).includes(qNorm)) ||
+      (qDigits && digitsOnly(r.request_number).includes(qDigits)) ||
       r.department?.toLowerCase().includes(q) ||
       r.purpose?.toLowerCase().includes(q) ||
       r.description?.toLowerCase().includes(q) ||
       (r.assignee_names || []).join(" ").toLowerCase().includes(q) ||
       r.raised_by_name?.toLowerCase().includes(q);
+
     return matchStatus && matchSearch;
   });
 
@@ -138,7 +193,7 @@ export default function CopperBookTable({ user, mode = "mine" }) {
         </div>
         <input
           className="tk-search-input"
-          placeholder="Search request #, purpose, department…"
+          placeholder="Search CB-1050, cb 1050, cb1050, 1050, purpose, department…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -180,16 +235,7 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                   <tr key={r.id} onClick={() => setOpenId(r.id)} style={{ cursor: "pointer" }}>
                     <td>
                       <div className="tk-id">{r.request_number}</div>
-                      <div
-                        style={{
-                          fontSize: 12.5,
-                          color: "#475569",
-                          maxWidth: 320,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
+                      <div style={{ fontSize: 12.5, color: "#475569", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {r.purpose}
                       </div>
                     </td>
@@ -204,9 +250,7 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                           </span>}
                     </td>
                     {mode === "inbox" && <td>{r.raised_by_name}</td>}
-                    <td style={{ fontWeight: 600 }}>
-                      {amt != null ? fmtMoney(amt) : "—"}
-                    </td>
+                    <td style={{ fontWeight: 600 }}>{amt != null ? fmtMoney(amt) : "—"}</td>
                     <td style={{ fontSize: 12.5, color: "#475569" }}>
                       {r.reference_date ? fmtDate(r.reference_date) : "—"}
                     </td>
@@ -232,9 +276,9 @@ export default function CopperBookTable({ user, mode = "mine" }) {
         </div>
       )}
 
-      {/* Detail modal */}
+      {/* Detail modal — also opens for deleted requests via ?open=<id> */}
       {openId && (
-        <div className="tk-modal-overlay" onClick={() => setOpenId(null)}>
+        <div className="tk-modal-overlay" onClick={closeModal}>
           <div className="tk-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 900 }}>
             <div className="tk-modal-header">
               <div>
@@ -247,15 +291,45 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                   </p>
                 )}
               </div>
-              <button className="tk-modal-close" onClick={() => setOpenId(null)}>×</button>
+              <button className="tk-modal-close" onClick={closeModal}>×</button>
             </div>
 
             {detailLoading ? (
               <div className="tk-loading">⏳ Loading request…</div>
             ) : !detail ? (
-              <div className="tk-empty"><div className="tk-empty-icon">⚠️</div>Could not load this request.</div>
+              <div className="tk-empty">
+                <div className="tk-empty-icon">⚠️</div>
+                Could not load this request.
+              </div>
             ) : (
               <>
+                {/* ✅ Deleted banner */}
+                {detail.is_deleted && (
+                  <div
+                    style={{
+                      margin: "0 0 16px", padding: "14px 16px", borderRadius: 10,
+                      background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b",
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, marginBottom: 8, fontSize: 14 }}>
+                      ⚠️ This request has been deleted
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 13 }}>
+                      <div><b>Deleted By:</b> {detail.deleted_by || "—"}</div>
+                      <div><b>Deleted On:</b> {detail.deleted_at ? fmtDateTime(detail.deleted_at) : "—"}</div>
+                      <div style={{ gridColumn: "1 / -1" }}>
+                        <b>Amount:</b>{" "}
+                        {resolveAmount(detail) != null ? fmtMoney(resolveAmount(detail)) : "—"}
+                      </div>
+                      {detail.deletion_remarks && (
+                        <div style={{ gridColumn: "1 / -1" }}>
+                          <b>Deletion Remarks:</b> {detail.deletion_remarks}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="tk-detail-grid">
                   <div className="tk-detail-item">
                     <div className="tk-detail-label">Status</div>
@@ -346,17 +420,11 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                               <td>{fmtMoney(e.td_da)}</td>
                               <td><b>{fmtMoney(e.total_amount)}</b></td>
                               <td>
-                                <span
-                                  style={{
-                                    background: c.bg,
-                                    color: c.fg,
-                                    padding: "2px 8px",
-                                    borderRadius: 10,
-                                    fontSize: 12,
-                                    fontWeight: 600,
-                                    textTransform: "capitalize",
-                                  }}
-                                >
+                                <span style={{
+                                  background: c.bg, color: c.fg, padding: "2px 8px",
+                                  borderRadius: 10, fontSize: 12, fontWeight: 600,
+                                  textTransform: "capitalize",
+                                }}>
                                   {e.status}
                                 </span>
                               </td>
@@ -406,6 +474,13 @@ export default function CopperBookTable({ user, mode = "mine" }) {
                         • CEO (<b>{detail.ceo_action_by}</b>) — <b>{detail.status}</b>
                         {" on "}{fmtDate(detail.ceo_action_at)}
                         {detail.ceo_remarks ? `: "${detail.ceo_remarks}"` : ""}
+                      </div>
+                    )}
+                    {detail.is_deleted && detail.deleted_at && (
+                      <div style={{ color: "#991b1b" }}>
+                        • Deleted by <b>{detail.deleted_by || "Finance Team"}</b>
+                        {" on "}{fmtDateTime(detail.deleted_at)}
+                        {detail.deletion_remarks ? `: "${detail.deletion_remarks}"` : ""}
                       </div>
                     )}
                   </div>

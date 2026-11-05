@@ -1,3 +1,4 @@
+# backend/app/routes/notifications.py
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app import db
@@ -23,7 +24,10 @@ def my_notifications():
             {
                 "id": n.id,
                 "message": n.message,
-                "is_read": n.is_read
+                "is_read": n.is_read,
+                # ✅ NEW — needed so the frontend can wire the "View" button
+                "related_type": n.related_type,
+                "related_id": n.related_id,
             }
             for n in notifs
         ]

@@ -18,21 +18,11 @@ from app.email_templates import send_branded_email
 
 copperbook_bp = Blueprint("copperbook", __name__)
 
-# ─── Departments ───────────────────────────────────────────────────────────
 DEPARTMENTS = (
-    "Office Administration",
-    "CareDx",
-    "MedTech",
-    "IT Development",
-    "IT Sales",
-    "PCM",
-    "Everglades (Pharmacy)",
-    "Corporate Management",
-    "Dental",
+    "Office Administration", "CareDx", "MedTech", "IT Development",
+    "IT Sales", "PCM", "Everglades (Pharmacy)", "Corporate Management", "Dental",
 )
-DEPARTMENT_ALIASES = {
-    "Everglades": "Everglades (Pharmacy)",
-}
+DEPARTMENT_ALIASES = {"Everglades": "Everglades (Pharmacy)"}
 PAYROLL_DEPARTMENT = "Office Administration"
 CORPORATE_DEPARTMENT = "Corporate Management"
 
@@ -40,19 +30,11 @@ PAYROLL_EMPLOYEE_CATEGORY = "Salary & Payrolls"
 PAYROLL_GENERAL_CATEGORY = "General Operations"
 
 BASE_CATEGORIES = (
-    "Corpus Fund",
-    "Referrals & Deposits",
-    "Products & Innovation",
-    "General Operations",
-    "Camps & Events",
-    "Marketing & Promos",
-    "Travel & Hospitality",
-    "Miscellaneous",
+    "Corpus Fund", "Referrals & Deposits", "Products & Innovation",
+    "General Operations", "Camps & Events", "Marketing & Promos",
+    "Travel & Hospitality", "Miscellaneous",
 )
-
-DEPT_EXTRA_CATEGORIES = {
-    CORPORATE_DEPARTMENT: ("Capital Equity",),
-}
+DEPT_EXTRA_CATEGORIES = {CORPORATE_DEPARTMENT: ("Capital Equity",)}
 
 
 def allowed_categories(department: str):
@@ -60,22 +42,34 @@ def allowed_categories(department: str):
 
 
 MAX_BYTES = 10 * 1024 * 1024
-
 _EMAIL_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cb-mail")
 
 
-def _notify(
-    user_id,
-    message,
-    related_id=None,
-    *,
-    email_subject=None,
-    email_heading=None,
-    email_intro=None,
-    email_details=None,
-    email_message=None,
-    email_closing=None,
-):
+# ─── Search helpers ────────────────────────────────────────────────────────
+def _norm(s):
+    return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+
+
+def _matches_search(req, q_norm, q_raw):
+    if not q_raw:
+        return True
+    if q_raw in (req.request_number or "").lower():
+        return True
+    if q_norm and q_norm in _norm(req.request_number):
+        return True
+    for field in (
+        req.department, req.category, req.purpose, req.description,
+        (req.raised_by.name if req.raised_by else ""),
+    ):
+        if field and q_raw in str(field).lower():
+            return True
+    return False
+
+
+# ─── Notifications ─────────────────────────────────────────────────────────
+def _notify(user_id, message, related_id=None, *, email_subject=None,
+            email_heading=None, email_intro=None, email_details=None,
+            email_message=None, email_closing=None):
     try:
         db.session.add(Notification(
             user_id=user_id, message=message, is_read=False,
@@ -87,7 +81,6 @@ def _notify(
     u = User.query.get(user_id)
     if not u or not u.email or not email_subject:
         return
-
     try:
         app = current_app._get_current_object()
     except Exception:
@@ -97,8 +90,7 @@ def _notify(
         try:
             with app_ctx.app_context():
                 send_branded_email(
-                    recipient=u.email,
-                    subject=email_subject,
+                    recipient=u.email, subject=email_subject,
                     heading=email_heading or "CopperBook Update",
                     intro=email_intro or f"Dear {u.name},",
                     details=email_details or {},
@@ -114,23 +106,20 @@ def _notify(
     _EMAIL_POOL.submit(_send, app)
 
 
+# ─── Serializers ───────────────────────────────────────────────────────────
 def _entry_to_dict(e, include_file=False):
-    data = {
-        "id": e.id,
-        "employee_id": e.employee_id,
-        "employee_name": e.employee_name,
+    return {
+        "id": e.id, "employee_id": e.employee_id, "employee_name": e.employee_name,
         "employee_department": e.employee_department,
         "monthly_salary": float(e.monthly_salary or 0),
         "td_da": float(e.td_da or 0),
         "total_amount": float(e.total_amount or 0),
-        "status": e.status,
-        "remarks": e.remarks,
+        "status": e.status, "remarks": e.remarks,
         "action_by": e.action_by,
         "action_at": e.action_at.isoformat() if e.action_at else None,
         "attachment_filename": e.attachment_original_name or e.attachment_filename,
         "attachment_mimetype": e.attachment_mimetype,
     }
-    return data
 
 
 def _request_amount(r):
@@ -143,26 +132,16 @@ def _request_amount(r):
 
 def _serialize(r, include_files=False):
     data = {
-        "id": r.id,
-        "request_number": r.request_number,
-        "remote_id": r.remote_id,
-        "department": r.department,
-        "business_unit": r.department,
-        "category": r.category,
-        "assignee_mode": r.assignee_mode,
+        "id": r.id, "request_number": r.request_number, "remote_id": r.remote_id,
+        "department": r.department, "business_unit": r.department,
+        "category": r.category, "assignee_mode": r.assignee_mode,
         "assignee_names": [a.user.name for a in r.assignees if a.user],
         "raised_by_id": r.raised_by_id,
         "raised_by_name": r.raised_by.name if r.raised_by else None,
-        "purpose": r.purpose,
-        "description": r.description,
-        "remarks": r.remarks,
-        "status": r.status,
-        "is_payroll": bool(r.is_payroll),
+        "purpose": r.purpose, "description": r.description, "remarks": r.remarks,
+        "status": r.status, "is_payroll": bool(r.is_payroll),
         "amount": _request_amount(r),
-        "reference_date": (
-            r.reference_date.isoformat()
-            if getattr(r, "reference_date", None) else None
-        ),
+        "reference_date": r.reference_date.isoformat() if getattr(r, "reference_date", None) else None,
         "finance_action_by": r.finance_action_by,
         "finance_action_at": r.finance_action_at.isoformat() if r.finance_action_at else None,
         "finance_remarks": r.finance_remarks,
@@ -171,6 +150,11 @@ def _serialize(r, include_files=False):
         "ceo_remarks": r.ceo_remarks,
         "created_at": r.created_at.isoformat() if r.created_at else None,
         "employee_entries": [_entry_to_dict(e) for e in r.employee_entries],
+        # ✅ always present so frontend never sees undefined
+        "is_deleted": bool(getattr(r, "is_deleted", False)),
+        "deleted_at": r.deleted_at.isoformat() if getattr(r, "deleted_at", None) else None,
+        "deleted_by": getattr(r, "deleted_by", None),
+        "deletion_remarks": getattr(r, "deletion_remarks", None),
     }
     if include_files:
         data["attachments"] = [{"id": f.id, "filename": f.filename} for f in r.attachments]
@@ -198,18 +182,13 @@ def _parse_reference_date():
         return None, "Invalid reference_date format (expected YYYY-MM-DD)."
 
 
-# ── FinanceHub / Billing Portal push ──────────────────────────────────────
+# ── FinanceHub push ────────────────────────────────────────────────────────
 def _intake_url():
     base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
     return f"{base}/api/copperbook/intake" if base else None
 
 
 def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
-    """
-    Push a CopperBook request to the Billing Portal / FinanceHub.
-    Returns (ok: bool, message: str). Message is intentionally verbose so
-    failures are easy to diagnose from the create response or admin resync.
-    """
     base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
     token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
 
@@ -222,7 +201,6 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         return False, msg
 
     url = f"{base}/api/copperbook/intake"
-
     try:
         files = [
             ("attachments", (a.filename, a.file_data, a.mimetype))
@@ -239,16 +217,13 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
 
         payload = json.dumps([_entry_to_dict(e) for e in req.employee_entries])
         data_payload = {
-            "remote_id": req.id,
-            "request_number": req.request_number,
-            "department": req.department,
-            "category": req.category or "",
+            "remote_id": req.id, "request_number": req.request_number,
+            "department": req.department, "category": req.category or "",
             "assignee_mode": req.assignee_mode,
             "assignee_names": ", ".join(assignee_names),
             "raised_by_name": user.name if user else "",
             "raised_by_email": user.email if user else "",
-            "purpose": req.purpose,
-            "description": req.description,
+            "purpose": req.purpose, "description": req.description,
             "remarks": req.remarks or "",
             "is_payroll": "1" if req.is_payroll else "0",
             "payroll_mode": payroll_mode if req.is_payroll else "",
@@ -264,13 +239,8 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         print(f"[copperbook] push {req.request_number} → {url} "
               f"(files={len(files)}, token_len={len(token)})")
 
-        resp = requests.post(
-            url,
-            data=data_payload,
-            files=files,
-            headers={"X-Service-Token": token},
-            timeout=20,
-        )
+        resp = requests.post(url, data=data_payload, files=files,
+                             headers={"X-Service-Token": token}, timeout=20)
         print(f"[copperbook] push {req.request_number} → financehub "
               f"{resp.status_code} ({len(resp.content or b'')} bytes)")
 
@@ -288,24 +258,17 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         return False, err
 
     except requests.exceptions.Timeout:
-        err = f"Timeout (>20s) reaching {url}"
-        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
-        return False, err
+        return False, f"Timeout (>20s) reaching {url}"
     except requests.exceptions.ConnectionError as e:
-        err = f"Connection error reaching {url}: {e}"
-        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
-        return False, err
+        return False, f"Connection error reaching {url}: {e}"
     except Exception as e:
-        err = f"Unexpected error pushing to {url}: {e}"
-        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
-        return False, err
+        return False, f"Unexpected error pushing to {url}: {e}"
 
 
-# ── Diagnostic / admin helpers ─────────────────────────────────────────────
+# ── Diagnostics ────────────────────────────────────────────────────────────
 @copperbook_bp.route("/config-check", methods=["GET", "OPTIONS"])
 @jwt_required()
 def config_check():
-    """Admin-only. Shows sanitized FinanceHub config + resolved URLs."""
     if request.method == "OPTIONS":
         return ("", 204)
     user = User.query.get(int(get_jwt_identity()))
@@ -328,19 +291,13 @@ def config_check():
         "FINANCEHUB_SERVICE_TOKEN_preview": _preview(token),
         "COPPERBOOK_CALLBACK_TOKEN_set": bool(callback),
         "resolved_intake_url": f"{base}/api/copperbook/intake" if base else None,
-        "resolved_ping_url":   f"{base}/api/copperbook/intake-ping" if base else None,
+        "resolved_ping_url": f"{base}/api/copperbook/intake-ping" if base else None,
     }), 200
 
 
 @copperbook_bp.route("/test-push", methods=["POST", "OPTIONS"])
 @jwt_required()
 def test_push():
-    """
-    Admin-only. Sends a synthetic payload to the Billing Portal intake URL so
-    you can verify connectivity end-to-end WITHOUT creating a real CopperBook.
-    NOTE: this WILL create one test row on the Billing Portal side marked
-    'TEST-PUSH'. Safe to delete there afterwards.
-    """
     if request.method == "OPTIONS":
         return ("", 204)
     user = User.query.get(int(get_jwt_identity()))
@@ -351,12 +308,8 @@ def test_push():
     token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
     url = f"{base}/api/copperbook/intake" if base else None
 
-    diag = {
-        "url": url,
-        "base_url_set": bool(base),
-        "token_set": bool(token),
-        "token_length": len(token),
-    }
+    diag = {"url": url, "base_url_set": bool(base), "token_set": bool(token),
+            "token_length": len(token)}
 
     if not base or not token:
         diag["ok"] = False
@@ -365,29 +318,19 @@ def test_push():
 
     try:
         test_payload = {
-            "remote_id": "test",
-            "request_number": "TEST-PUSH",
-            "department": "Dental",
-            "category": "Miscellaneous",
-            "assignee_mode": "department",
-            "assignee_names": "Test User",
-            "raised_by_name": user.name,
-            "raised_by_email": user.email,
+            "remote_id": "test", "request_number": "TEST-PUSH",
+            "department": "Dental", "category": "Miscellaneous",
+            "assignee_mode": "department", "assignee_names": "Test User",
+            "raised_by_name": user.name, "raised_by_email": user.email,
             "purpose": "STAFF PORTAL TEST PUSH — please ignore",
             "description": "Connectivity test from Staff Portal. Safe to delete on Billing Portal side.",
-            "remarks": "",
-            "is_payroll": "0",
-            "payroll_mode": "",
+            "remarks": "", "is_payroll": "0", "payroll_mode": "",
             "employee_entries": json.dumps([]),
             "reference_date": datetime.utcnow().date().isoformat(),
             "amount": "1.00",
         }
-        resp = requests.post(
-            url,
-            data=test_payload,
-            headers={"X-Service-Token": token},
-            timeout=15,
-        )
+        resp = requests.post(url, data=test_payload,
+                             headers={"X-Service-Token": token}, timeout=15)
         diag["status_code"] = resp.status_code
         diag["response_text"] = (resp.text or "")[:1000]
         diag["ok"] = resp.ok
@@ -399,14 +342,12 @@ def test_push():
     except Exception as e:
         diag["ok"] = False
         diag["error"] = str(e)
-
     return jsonify(diag), 200
 
 
 @copperbook_bp.route("/unpushed", methods=["GET", "OPTIONS"])
 @jwt_required()
 def unpushed():
-    """Admin-only. List every CopperBook that never reached the Billing Portal."""
     if request.method == "OPTIONS":
         return ("", 204)
     user = User.query.get(int(get_jwt_identity()))
@@ -418,20 +359,16 @@ def unpushed():
             .order_by(CopperBookRequest.created_at.asc()).all())
     return jsonify({
         "count": len(rows),
-        "requests": [
-            {
-                "id": r.id,
-                "request_number": r.request_number,
-                "department": r.department,
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-                "status": r.status,
-            }
-            for r in rows
-        ],
+        "requests": [{
+            "id": r.id, "request_number": r.request_number,
+            "department": r.department,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "status": r.status,
+        } for r in rows],
     }), 200
 
 
-# ── Existing endpoints ────────────────────────────────────────────────────
+# ── Core endpoints ─────────────────────────────────────────────────────────
 @copperbook_bp.route("/sync-ping", methods=["GET", "POST", "OPTIONS"])
 def sync_ping():
     if request.method == "OPTIONS":
@@ -456,8 +393,7 @@ def financehub_check():
     base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
     token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
     out = {
-        "base_url": base or None,
-        "token_set": bool(token),
+        "base_url": base or None, "token_set": bool(token),
         "token_length": len(token),
         "intake_url": f"{base}/api/copperbook/intake" if base else None,
         "ping_url": f"{base}/api/copperbook/intake-ping" if base else None,
@@ -468,8 +404,7 @@ def financehub_check():
         return jsonify(out), 200
     try:
         r = requests.get(out["ping_url"],
-                         headers={"X-Service-Token": token},
-                         timeout=8)
+                         headers={"X-Service-Token": token}, timeout=8)
         out["status_code"] = r.status_code
         out["response"] = (r.text or "")[:500]
         out["ok"] = r.ok
@@ -532,8 +467,7 @@ def create():
             try:
                 amount_value = round(sum(
                     float(e.get("monthly_salary") or 0) + float(e.get("td_da") or 0)
-                    for e in employee_entries
-                ), 2)
+                    for e in employee_entries), 2)
             except (TypeError, ValueError):
                 return jsonify({"error": "Invalid salary values."}), 400
             if amount_value <= 0:
@@ -563,16 +497,10 @@ def create():
                     return jsonify({"error": "Select at least one employee."}), 400
 
         req = CopperBookRequest(
-            request_number="PENDING",
-            department=dept,
-            category=category,
+            request_number="PENDING", department=dept, category=category,
             assignee_mode="department" if is_payroll else mode,
-            raised_by_id=uid,
-            purpose=purpose,
-            description=description,
-            remarks=remarks,
-            status="pending",
-            is_payroll=is_payroll,
+            raised_by_id=uid, purpose=purpose, description=description,
+            remarks=remarks, status="pending", is_payroll=is_payroll,
             amount=amount_value,
         )
         if hasattr(CopperBookRequest, "reference_date"):
@@ -597,16 +525,11 @@ def create():
                     return jsonify({"error": "Invalid salary values."}), 400
 
                 entry = CopperBookEmployeeEntry(
-                    request_id=req.id,
-                    employee_id=e.get("employee_id"),
+                    request_id=req.id, employee_id=e.get("employee_id"),
                     employee_name=emp_name,
                     employee_department=(e.get("employee_department") or "").strip() or None,
-                    monthly_salary=ms,
-                    td_da=td,
-                    total_amount=ms + td,
-                    status="pending",
+                    monthly_salary=ms, td_da=td, total_amount=ms + td, status="pending",
                 )
-
                 f = request.files.get(f"employee_file_{idx}")
                 if f and f.filename:
                     raw = f.read()
@@ -616,7 +539,6 @@ def create():
                     entry.attachment_filename = f.filename
                     entry.attachment_original_name = f.filename
                     entry.attachment_mimetype = f.mimetype or "application/octet-stream"
-
                 rows.append(entry)
             db.session.add_all(rows)
         elif not is_payroll:
@@ -643,13 +565,9 @@ def create():
         )
 
         raised_on = _fmt_dt(req.created_at)
-
         email_details = {
-            "Request Number": req.request_number,
-            "Department": dept,
-            "Category": category,
-            "Purpose": purpose,
-            "Submitted On": raised_on,
+            "Request Number": req.request_number, "Department": dept,
+            "Category": category, "Purpose": purpose, "Submitted On": raised_on,
         }
         if reference_date is not None:
             email_details["Reference Date"] = reference_date.strftime("%d %b %Y")
@@ -657,9 +575,7 @@ def create():
             email_details["Total Amount"] = _fmt_money(amount_value)
 
         _notify(
-            uid,
-            f"Your CopperBook {req.request_number} was submitted.",
-            req.id,
+            uid, f"Your CopperBook {req.request_number} was submitted.", req.id,
             email_subject=f"CopperBook — Request {req.request_number} Submitted Successfully",
             email_heading="Your CopperBook Request Has Been Submitted",
             email_intro=f"Dear {user.name},\n\nWe have received your request and forwarded it to the Finance team for review.",
@@ -681,19 +597,14 @@ def create():
                 if not emp:
                     continue
                 assignee_details = {
-                    "Request Number": req.request_number,
-                    "From": user.name,
-                    "Department": dept,
-                    "Category": category,
-                    "Purpose": purpose,
-                    "Submitted On": raised_on,
+                    "Request Number": req.request_number, "From": user.name,
+                    "Department": dept, "Category": category,
+                    "Purpose": purpose, "Submitted On": raised_on,
                 }
                 if reference_date is not None:
                     assignee_details["Reference Date"] = reference_date.strftime("%d %b %Y")
                 _notify(
-                    emp.id,
-                    f"New CopperBook {req.request_number}: {purpose}",
-                    req.id,
+                    emp.id, f"New CopperBook {req.request_number}: {purpose}", req.id,
                     email_subject=f"CopperBook — New Request {req.request_number} Assigned to You",
                     email_heading="A New CopperBook Request Has Been Assigned to You",
                     email_intro=f"Dear {emp.name},\n\n{user.name} has routed a CopperBook request to you for review.",
@@ -709,19 +620,14 @@ def create():
                 if u.id == uid:
                     continue
                 dept_details = {
-                    "Request Number": req.request_number,
-                    "From": user.name,
-                    "Department": dept,
-                    "Category": category,
-                    "Purpose": purpose,
-                    "Submitted On": raised_on,
+                    "Request Number": req.request_number, "From": user.name,
+                    "Department": dept, "Category": category,
+                    "Purpose": purpose, "Submitted On": raised_on,
                 }
                 if reference_date is not None:
                     dept_details["Reference Date"] = reference_date.strftime("%d %b %Y")
                 _notify(
-                    u.id,
-                    f"New {dept} CopperBook {req.request_number}: {purpose}",
-                    req.id,
+                    u.id, f"New {dept} CopperBook {req.request_number}: {purpose}", req.id,
                     email_subject=f"CopperBook — New {dept} Department Request {req.request_number}",
                     email_heading=f"New {dept} Department CopperBook Request",
                     email_intro=f"Dear {u.name},\n\nA new department-wide CopperBook request has been raised for the {dept} team.",
@@ -736,8 +642,7 @@ def create():
         db.session.commit()
 
         resp_body = {
-            "message": "Submitted.",
-            "id": req.id,
+            "message": "Submitted.", "id": req.id,
             "request_number": req.request_number,
             "financehub_synced": bool(sync_ok),
             "financehub_intake_url": _intake_url(),
@@ -770,10 +675,8 @@ def resync_one(rid):
     req = CopperBookRequest.query.get_or_404(rid)
     ok, msg = _resync_one(req)
     return jsonify({
-        "request_number": req.request_number,
-        "synced": ok,
-        "message": msg,
-        "intake_url": _intake_url(),
+        "request_number": req.request_number, "synced": ok,
+        "message": msg, "intake_url": _intake_url(),
     }), (200 if ok else 502)
 
 
@@ -803,15 +706,24 @@ def resync_pending():
     }), 200
 
 
+# ─── List endpoints (search + soft-delete aware) ───────────────────────────
 @copperbook_bp.route("/my", methods=["GET", "OPTIONS"])
 @jwt_required()
 def my_requests():
     if request.method == "OPTIONS":
         return ("", 204)
     uid = int(get_jwt_identity())
+    q_raw = (request.args.get("search") or "").strip().lower()
+    q_norm = _norm(q_raw)
+
     rows = (CopperBookRequest.query
             .filter_by(raised_by_id=uid)
+            .filter(getattr(CopperBookRequest, "is_deleted", False) == False)  # noqa: E712
             .order_by(CopperBookRequest.created_at.desc()).all())
+
+    if q_raw:
+        rows = [r for r in rows if _matches_search(r, q_norm, q_raw)]
+
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
 
 
@@ -825,23 +737,34 @@ def inbox():
     if not user:
         return jsonify({"error": "User not found"}), 404
 
+    q_raw = (request.args.get("search") or "").strip().lower()
+    q_norm = _norm(q_raw)
+    not_deleted = getattr(CopperBookRequest, "is_deleted", False) == False  # noqa: E712
+
     if user.role == "admin":
-        rows = CopperBookRequest.query.order_by(CopperBookRequest.created_at.desc()).all()
+        rows = (CopperBookRequest.query.filter(not_deleted)
+                .order_by(CopperBookRequest.created_at.desc()).all())
     else:
         ids = db.session.query(CopperBookAssignee.request_id).filter_by(user_id=uid)
         rows = (CopperBookRequest.query.filter(
+            not_deleted,
             db.or_(
                 CopperBookRequest.id.in_(ids),
                 db.and_(~CopperBookRequest.assignees.any(),
                         CopperBookRequest.department == user.department),
             )
         ).order_by(CopperBookRequest.created_at.desc()).all())
+
+    if q_raw:
+        rows = [r for r in rows if _matches_search(r, q_norm, q_raw)]
+
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
 
 
 @copperbook_bp.route("/<int:rid>", methods=["GET", "OPTIONS"])
 @jwt_required()
 def detail(rid):
+    # ✅ Works for deleted requests too — needed for notification popup
     if request.method == "OPTIONS":
         return ("", 204)
     r = CopperBookRequest.query.get_or_404(rid)
@@ -874,6 +797,7 @@ def download_employee_attachment(entry_id):
     )
 
 
+# ─── Sync from FinanceHub (edit / delete) ──────────────────────────────────
 def _apply_financehub_edit(req, data):
     dept = (data.get("department") or "").strip()
     if dept:
@@ -917,6 +841,63 @@ def _apply_financehub_edit(req, data):
     return jsonify({"message": "Edit synced.", "request": _serialize(req)}), 200
 
 
+def _apply_financehub_delete(req, data):
+    # idempotent
+    if getattr(req, "is_deleted", False):
+        return jsonify({
+            "message": "Already deleted.",
+            "request_number": req.request_number,
+        }), 200
+
+    req.is_deleted = True
+    req.deleted_at = datetime.utcnow()
+    req.deleted_by = (data.get("deleted_by") or "Finance Team").strip() or "Finance Team"
+    req.deletion_remarks = (data.get("remarks") or "").strip() or None
+    db.session.commit()
+
+    raiser = User.query.get(req.raised_by_id)
+    if raiser:
+        amt = _request_amount(req)
+        details = {
+            "Request Number": req.request_number,
+            "Department": req.department,
+            "Category": req.category or "—",
+            "Amount": _fmt_money(amt) if amt is not None else "—",
+            "Deleted By": req.deleted_by,
+            "Deleted On": _fmt_dt(req.deleted_at),
+        }
+        if req.deletion_remarks:
+            details["Remarks"] = req.deletion_remarks
+        if getattr(req, "reference_date", None):
+            details["Reference Date"] = req.reference_date.strftime("%d %b %Y")
+
+        _notify(
+            raiser.id,
+            f"Your CopperBook {req.request_number} was deleted by {req.deleted_by}.",
+            req.id,   # ✅ related_id → frontend can open this exact request
+            email_subject=f"CopperBook — Request {req.request_number} Deleted",
+            email_heading="CopperBook Request Deleted",
+            email_intro=(
+                f"Dear {raiser.name},\n\n"
+                f"Your CopperBook request {req.request_number} has been deleted by "
+                f"the Finance team."
+            ),
+            email_details=details,
+            email_message=(
+                "If you believe this deletion was made in error, please contact the "
+                "Finance team directly through the Staff Portal."
+            ),
+            email_closing="Warm regards,\nPrimaria HealthCare Services",
+        )
+        db.session.commit()
+
+    print(f"[copperbook/sync] {req.request_number}: soft-deleted by {req.deleted_by}")
+    return jsonify({
+        "message": "Deleted.",
+        "request_number": req.request_number,
+    }), 200
+
+
 @copperbook_bp.route("/sync", methods=["POST", "OPTIONS"])
 def sync_from_financehub():
     if request.method == "OPTIONS":
@@ -924,7 +905,6 @@ def sync_from_financehub():
 
     expected = current_app.config.get("COPPERBOOK_CALLBACK_TOKEN") or ""
     got = request.headers.get("X-Service-Token") or ""
-
     if not expected or expected != got:
         return jsonify({"error": "Unauthorized"}), 401
 
@@ -940,6 +920,9 @@ def sync_from_financehub():
             req = CopperBookRequest.query.filter_by(request_number=request_number).first()
         if not req:
             return jsonify({"error": f"No CopperBookRequest id={remote_id}"}), 404
+
+        if data.get("event") == "delete":
+            return _apply_financehub_delete(req, data)
 
         if data.get("event") == "edit":
             return _apply_financehub_edit(req, data)
@@ -968,8 +951,7 @@ def sync_from_financehub():
             if not emp_id:
                 continue
             entry = CopperBookEmployeeEntry.query.filter_by(
-                request_id=req.id, employee_id=emp_id
-            ).first()
+                request_id=req.id, employee_id=emp_id).first()
             if not entry:
                 continue
 
@@ -990,8 +972,7 @@ def sync_from_financehub():
         raiser = User.query.get(req.raised_by_id)
         if raiser:
             status_label = {
-                "approved": "Approved",
-                "rejected": "Rejected",
+                "approved": "Approved", "rejected": "Rejected",
                 "forwarded_to_ceo": "Forwarded to CEO",
                 "pending": "Pending Review",
             }.get(req.status, req.status.title())
