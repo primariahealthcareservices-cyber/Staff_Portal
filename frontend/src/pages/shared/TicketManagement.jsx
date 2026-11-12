@@ -1,4 +1,6 @@
+// frontend/src/pages/shared/TicketManagement.jsx
 import { useState, useEffect, useCallback } from "react";
+import { useSearchParams } from "react-router-dom"; // ✅ ADDED
 import "./TicketManagement.css";
 import CopperBookForm from "./CopperBookForm";
 import CopperBookTable from "./CopperBookTable";
@@ -33,10 +35,8 @@ const PRIORITY_LABEL = { low: "Low", medium: "Medium", high: "High", urgent: "Cr
 const ASSIGN_MODES = { DEPARTMENT: "department", EMPLOYEE: "employee" };
 const MAX_ASSIGNEES = 2;
 
-
 const COPPERBOOK_ACCESS_EMAILS = [
   "kishorem@primariacare.com",
-
 ];
 
 function canAccessCopperBook(user) {
@@ -639,8 +639,9 @@ function StatCard({ value, label, color, icon, accent }) {
 }
 
 /* ─── CopperBook Panel (wrapper for the three sub-tabs) ────────── */
-function CopperBookPanel({ user, allEmployees }) {
-  const [subTab, setSubTab] = useState("create");   // create | mine | inbox
+function CopperBookPanel({ user, allEmployees, initialOpenId }) {
+  // ✅ If initialOpenId is passed, default to "mine" tab
+  const [subTab, setSubTab] = useState(initialOpenId ? "mine" : "create");
   const [refreshKey, setRefreshKey] = useState(0);
 
   return (
@@ -668,12 +669,13 @@ function CopperBookPanel({ user, allEmployees }) {
         />
       )}
 
+      {/* ✅ Pass initialOpenId down to CopperBookTable */}
       {subTab === "mine" && (
-        <CopperBookTable key={`mine-${refreshKey}`} user={user} mode="mine" />
+        <CopperBookTable key={`mine-${refreshKey}`} user={user} mode="mine" initialOpenId={initialOpenId} />
       )}
 
       {subTab === "inbox" && (
-        <CopperBookTable key={`inbox-${refreshKey}`} user={user} mode="inbox" />
+        <CopperBookTable key={`inbox-${refreshKey}`} user={user} mode="inbox" initialOpenId={initialOpenId} />
       )}
     </>
   );
@@ -689,6 +691,16 @@ export default function TicketManagement({ user, allEmployees = [] }) {
   const [openTicketId, setOpenTicketId] = useState(null);
   const [successInfo, setSuccessInfo] = useState(null);
   const [toast, setToast] = useState("");
+  
+  // ✅ Read URL parameters to auto-open CopperBook
+  const [searchParams] = useSearchParams();
+  const openIdFromUrl = searchParams.get("open");
+
+  useEffect(() => {
+    if (openIdFromUrl) {
+      setTab("copperbook"); // Automatically switch to the CopperBook tab
+    }
+  }, [openIdFromUrl]);
 
   // ── CopperBook access gate ────────────────────────────────────
   const canViewCopperBook = canAccessCopperBook(user);
@@ -806,7 +818,7 @@ export default function TicketManagement({ user, allEmployees = [] }) {
 
       {/* ── CopperBook tab content (guarded) ── */}
       {canViewCopperBook && tab === "copperbook" && (
-        <CopperBookPanel user={user} allEmployees={allEmployees} />
+        <CopperBookPanel user={user} allEmployees={allEmployees} initialOpenId={openIdFromUrl} />
       )}
 
       {openTicketId && (

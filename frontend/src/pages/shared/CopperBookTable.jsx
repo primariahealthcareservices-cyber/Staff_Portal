@@ -1,5 +1,5 @@
 // frontend/src/pages/shared/CopperBookTable.jsx
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -62,20 +62,77 @@ function resolveAmount(r) {
   return null;
 }
 
-// ✅ Fuzzy: strips -, spaces, / so 'cb 1050' / 'cb-1050' / 'cb1050' all match CB-1050
 function normalize(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
-// ✅ Digits only: 'cd 1050', 'xyz 1050', '1050' all match CB-1050
 function digitsOnly(s) {
   return String(s || "").replace(/\D/g, "");
+}
+
+// ── Date helpers (local-safe YMD) ────────────────────────────────
+function toYMD(d) {
+  if (!d) return "";
+  const dt = new Date(d);
+  if (isNaN(dt)) return "";
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const day = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function todayYMD() { return toYMD(new Date()); }
+function daysAgoYMD(n) {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return toYMD(d);
+}
+function startOfMonthYMD() {
+  const d = new Date();
+  d.setDate(1);
+  return toYMD(d);
+}
+function startOfYearYMD() {
+  const d = new Date();
+  d.setMonth(0, 1);
+  return toYMD(d);
+}
+
+// ── Pagination helpers ──────────────────────────────────────────
+function buildPageNumbers(current, total) {
+  // total <= 7 → show all
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const out = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (current > 3) out.push("…");
+  for (let i = start; i <= end; i++) out.push(i);
+  if (current < total - 2) out.push("…");
+  out.push(total);
+  return out;
 }
 
 export default function CopperBookTable({ user, mode = "mine", initialOpenId = null }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // Status filter
   const [statusFilter, setStatusFilter] = useState("all");
+  // Search
   const [search, setSearch] = useState("");
+  // Department filter
+  const [departmentFilter, setDepartmentFilter] = useState("all");
+  // Date range filter
+  const [dateBasis, setDateBasis] = useState("created"); // "created" | "reference"
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [datePreset, setDatePreset] = useState("");
+
+  // Pagination state
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const cardRef = useRef(null);
+
   const [openId, setOpenId] = useState(null);
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -92,7 +149,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
 
   useEffect(() => { load(); }, [load]);
 
-  // ✅ Read ?open=<id> from URL (notification deep-link)
+  // Read ?open=<id> from URL
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -101,12 +158,12 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     } catch { /* ignore */ }
   }, []);
 
-  // ✅ Prop-based open (if parent passes it)
+  // Prop-based open
   useEffect(() => {
     if (initialOpenId) setOpenId(initialOpenId);
   }, [initialOpenId]);
 
-  // Fetch the request detail — works for deleted requests too
+  // Fetch detail
   useEffect(() => {
     if (!openId) { setDetail(null); return; }
     setDetailLoading(true);
@@ -115,6 +172,11 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       .then((d) => { setDetail(d); setDetailLoading(false); })
       .catch(() => setDetailLoading(false));
   }, [openId]);
+
+  // ✅ Reset to page 1 whenever any filter/search changes
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter, departmentFilter, dateFrom, dateTo, dateBasis, pageSize]);
 
   function closeModal() {
     setOpenId(null);
@@ -145,40 +207,327 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       .catch(() => alert("Could not download attachment."));
   }
 
-  const filtered = rows.filter((r) => {
-    const matchStatus = statusFilter === "all" || r.status === statusFilter;
-    const q = search.trim().toLowerCase();
-    const qNorm = normalize(q);
-    const qDigits = digitsOnly(q);
+  // ── Derived: unique departments in current dataset ──────────────
+  const departments = useMemo(() => {
+    const s = new Set();
+    rows.forEach((r) => { if (r.department) s.add(r.department); });
+    return Array.from(s).sort((a, b) => a.localeCompare(b));
+  }, [rows]);
 
-    const matchSearch =
-      !q ||
-      r.request_number?.toLowerCase().includes(q) ||
-      (qNorm && normalize(r.request_number).includes(qNorm)) ||
-      (qDigits && digitsOnly(r.request_number).includes(qDigits)) ||
-      r.department?.toLowerCase().includes(q) ||
-      r.purpose?.toLowerCase().includes(q) ||
-      r.description?.toLowerCase().includes(q) ||
-      (r.assignee_names || []).join(" ").toLowerCase().includes(q) ||
-      r.raised_by_name?.toLowerCase().includes(q);
+  // Stage 1: department + date
+  const preFiltered = useMemo(() => {
+    return rows.filter((r) => {
+      if (departmentFilter !== "all" && r.department !== departmentFilter) return false;
 
-    return matchStatus && matchSearch;
-  });
+      let rowDate = "";
+      if (dateBasis === "reference") {
+        rowDate = r.reference_date ? String(r.reference_date).slice(0, 10) : "";
+      } else {
+        rowDate = r.created_at ? toYMD(r.created_at) : "";
+      }
+      if (dateFrom && (!rowDate || rowDate < dateFrom)) return false;
+      if (dateTo && (!rowDate || rowDate > dateTo)) return false;
+      return true;
+    });
+  }, [rows, departmentFilter, dateBasis, dateFrom, dateTo]);
 
-  const counts = {
-    all: rows.length,
-    pending: rows.filter((r) => r.status === "pending").length,
-    forwarded_to_ceo: rows.filter((r) => r.status === "forwarded_to_ceo").length,
-    approved: rows.filter((r) => r.status === "approved").length,
-    rejected: rows.filter((r) => r.status === "rejected").length,
-  };
+  const counts = useMemo(() => ({
+    all: preFiltered.length,
+    pending: preFiltered.filter((r) => r.status === "pending").length,
+    forwarded_to_ceo: preFiltered.filter((r) => r.status === "forwarded_to_ceo").length,
+    approved: preFiltered.filter((r) => r.status === "approved").length,
+    rejected: preFiltered.filter((r) => r.status === "rejected").length,
+  }), [preFiltered]);
 
+  // Stage 2: status + free-text search
+  const filtered = useMemo(() => {
+    return preFiltered.filter((r) => {
+      const matchStatus = statusFilter === "all" || r.status === statusFilter;
+      const q = search.trim().toLowerCase();
+      const qNorm = normalize(q);
+      const qDigits = digitsOnly(q);
+
+      const matchSearch =
+        !q ||
+        r.request_number?.toLowerCase().includes(q) ||
+        (qNorm && normalize(r.request_number).includes(qNorm)) ||
+        (qDigits && digitsOnly(r.request_number).includes(qDigits)) ||
+        r.department?.toLowerCase().includes(q) ||
+        r.purpose?.toLowerCase().includes(q) ||
+        r.description?.toLowerCase().includes(q) ||
+        (r.assignee_names || []).join(" ").toLowerCase().includes(q) ||
+        r.raised_by_name?.toLowerCase().includes(q);
+
+      return matchStatus && matchSearch;
+    });
+  }, [preFiltered, statusFilter, search]);
+
+  // ── Pagination slice ────────────────────────────────────────────
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const endIdx = Math.min(startIdx + pageSize, filtered.length);
+  const pagedRows = filtered.slice(startIdx, endIdx);
+  const pageNumbers = buildPageNumbers(safePage, totalPages);
+
+  function goToPage(p) {
+    const target = Math.min(Math.max(1, p), totalPages);
+    setPage(target);
+    // scroll the card back to top so the header/filters are visible
+    requestAnimationFrame(() => {
+      cardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  // ── Quick date presets ─────────────────────────────────────────
+  function applyDatePreset(v) {
+    setDatePreset(v);
+    const today = todayYMD();
+    switch (v) {
+      case "today": setDateFrom(today); setDateTo(today); break;
+      case "7d":    setDateFrom(daysAgoYMD(6)); setDateTo(today); break;
+      case "30d":   setDateFrom(daysAgoYMD(29)); setDateTo(today); break;
+      case "month": setDateFrom(startOfMonthYMD()); setDateTo(today); break;
+      case "year":  setDateFrom(startOfYearYMD()); setDateTo(today); break;
+      case "":      setDateFrom(""); setDateTo(""); break;
+      default: break;
+    }
+  }
+
+  const hasActiveFilters =
+    departmentFilter !== "all" ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo) ||
+    Boolean(search.trim()) ||
+    statusFilter !== "all";
+
+  function clearFilters() {
+    setStatusFilter("all");
+    setDepartmentFilter("all");
+    setSearch("");
+    setDateBasis("created");
+    setDateFrom("");
+    setDateTo("");
+    setDatePreset("");
+  }
+
+  // ✅ FULL PAGE DETAIL VIEW
+  if (openId) {
+    return (
+      <div className="tk-card" style={{ maxWidth: 1000, margin: "0 auto", padding: "24px" }}>
+        <div style={{ display: "flex", alignItems: "flex-start", marginBottom: 24, gap: 16 }}>
+          <button className="tk-btn tk-btn-secondary" onClick={closeModal} style={{ padding: "8px 16px" }}>
+            ← Back to List
+          </button>
+          <div style={{ flex: 1 }}>
+            <h2 style={{ margin: 0, color: "#172033", fontSize: 24 }}>
+              {detailLoading ? "Loading…" : (detail?.request_number || "CopperBook Request")}
+            </h2>
+            {detail && (
+              <p style={{ margin: "4px 0 0", color: "#667085", fontSize: 14 }}>
+                {detail.department} department · submitted by {detail.raised_by_name}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {detailLoading ? (
+          <div className="tk-loading" style={{ padding: 40, textAlign: "center" }}>⏳ Loading request…</div>
+        ) : !detail ? (
+          <div className="tk-empty" style={{ padding: 40, textAlign: "center" }}>
+            <div className="tk-empty-icon">⚠️</div>
+            Could not load this request.
+          </div>
+        ) : (
+          <div style={{ background: "#fff", borderRadius: 12, border: "1px solid #e2e8f0", padding: "24px" }}>
+            {detail.is_deleted && (
+              <div
+                style={{
+                  margin: "0 0 24px", padding: "20px", borderRadius: 10,
+                  background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b",
+                }}
+              >
+                <div style={{ fontWeight: 700, marginBottom: 16, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontSize: 24 }}>⚠️</span> This request has been deleted
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 14, marginBottom: 20 }}>
+                  <div><b>Deleted By:</b> {detail.deleted_by || "—"}</div>
+                  <div><b>Deleted On:</b> {detail.deleted_at ? fmtDateTime(detail.deleted_at) : "—"}</div>
+                </div>
+
+                <div style={{ padding: "16px", background: "#fee2e2", borderRadius: 8, marginBottom: 20, fontSize: 15 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13, textTransform: "uppercase", letterSpacing: 0.5, opacity: 0.8 }}>Reason for deletion</div>
+                  <div>{detail.deletion_remarks || "No specific reason provided by Finance."}</div>
+                </div>
+
+                <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, borderBottom: "1px solid #fca5a5", paddingBottom: 8, textTransform: "uppercase", letterSpacing: 0.5 }}>
+                  Deleted Request Data Summary
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 14 }}>
+                  <div><b>Amount:</b> {resolveAmount(detail) != null ? fmtMoney(resolveAmount(detail)) : "—"}</div>
+                  <div><b>Category:</b> {detail.category || "—"}</div>
+                  <div style={{ gridColumn: "1 / -1" }}><b>Purpose:</b> {detail.purpose || "—"}</div>
+                </div>
+              </div>
+            )}
+
+            <div className="tk-detail-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 24 }}>
+              <div className="tk-detail-item">
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 4 }}>Status</div>
+                <div className="tk-detail-value">
+                  <span className="tk-badge" style={{ background: `${STATUS_COLOR[detail.status] || "#64748b"}20`, color: STATUS_COLOR[detail.status] || "#64748b", fontWeight: 600, padding: "4px 12px", borderRadius: 12 }}>
+                    {STATUS_LABEL[detail.status] || detail.status}
+                  </span>
+                </div>
+              </div>
+              <div className="tk-detail-item">
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 4 }}>Amount</div>
+                <div className="tk-detail-value" style={{ fontWeight: 700, fontSize: 16 }}>
+                  {resolveAmount(detail) != null ? fmtMoney(resolveAmount(detail)) : "—"}
+                </div>
+              </div>
+              <div className="tk-detail-item">
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 4 }}>Route</div>
+                <div className="tk-detail-value" style={{ fontSize: 15 }}>
+                  {detail.is_payroll
+                    ? (detail.employee_entries?.length ? "Payroll (per-employee)" : "Payroll (general expense)")
+                    : (detail.assignee_names && detail.assignee_names.length ? detail.assignee_names.join(", ") : "Whole Department")}
+                </div>
+              </div>
+              <div className="tk-detail-item">
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 4 }}>Reference Date</div>
+                <div className="tk-detail-value" style={{ fontSize: 15 }}>
+                  {detail.reference_date ? fmtDate(detail.reference_date) : "—"}
+                </div>
+              </div>
+              <div className="tk-detail-item">
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 4 }}>Created</div>
+                <div className="tk-detail-value" style={{ fontSize: 15 }}>{fmtDate(detail.created_at)}</div>
+              </div>
+              <div className="tk-detail-item">
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 4 }}>Purpose</div>
+                <div className="tk-detail-value" style={{ fontSize: 15 }}>{detail.purpose}</div>
+              </div>
+            </div>
+
+            <div style={{ marginTop: 20 }}>
+              <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 8 }}>Description</div>
+              <div className="tk-desc-box" style={{ background: "#f8fafc", padding: 16, borderRadius: 8, fontSize: 14, lineHeight: 1.6 }}>
+                {detail.description}
+              </div>
+            </div>
+
+            {detail.remarks && (
+              <div style={{ marginTop: 20 }}>
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 8 }}>Remarks</div>
+                <div className="tk-desc-box" style={{ background: "#f8fafc", padding: 16, borderRadius: 8, fontSize: 14, lineHeight: 1.6 }}>
+                  {detail.remarks}
+                </div>
+              </div>
+            )}
+
+            {detail.is_payroll && detail.employee_entries?.length > 0 && (
+              <div style={{ marginTop: 24 }}>
+                <div style={{ fontSize: 14, fontWeight: 600, color: "#475569", marginBottom: 12 }}>Employee Payroll Entries</div>
+                <div style={{ overflowX: "auto" }}>
+                  <table className="tk-table" style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                        <th style={{ padding: 12, textAlign: "left" }}>Employee</th>
+                        <th style={{ padding: 12, textAlign: "left" }}>Department</th>
+                        <th style={{ padding: 12, textAlign: "left" }}>Monthly Salary</th>
+                        <th style={{ padding: 12, textAlign: "left" }}>TD/DA</th>
+                        <th style={{ padding: 12, textAlign: "left" }}>Total</th>
+                        <th style={{ padding: 12, textAlign: "left" }}>Status</th>
+                        <th style={{ padding: 12, textAlign: "left" }}>Remarks</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detail.employee_entries.map((e) => {
+                        const c = ENTRY_STATUS_COLOR[e.status] || ENTRY_STATUS_COLOR.pending;
+                        return (
+                          <tr key={e.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                            <td style={{ padding: 12 }}><b>{e.employee_name}</b></td>
+                            <td style={{ padding: 12 }}>{e.employee_department || "—"}</td>
+                            <td style={{ padding: 12 }}>{fmtMoney(e.monthly_salary)}</td>
+                            <td style={{ padding: 12 }}>{fmtMoney(e.td_da)}</td>
+                            <td style={{ padding: 12 }}><b>{fmtMoney(e.total_amount)}</b></td>
+                            <td style={{ padding: 12 }}>
+                              <span style={{ background: c.bg, color: c.fg, padding: "4px 10px", borderRadius: 12, fontSize: 12, fontWeight: 600, textTransform: "capitalize" }}>
+                                {e.status}
+                              </span>
+                            </td>
+                            <td style={{ padding: 12, fontSize: 13, color: "#64748b" }}>{e.remarks || "—"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {detail.attachments && detail.attachments.length > 0 && (
+              <div style={{ marginTop: 24 }}>
+                <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 8 }}>Attachments</div>
+                <ul style={{ marginTop: 6, paddingLeft: 18 }}>
+                  {detail.attachments.map((a) => (
+                    <li key={a.id} style={{ marginBottom: 8 }}>
+                      <button
+                        className="tk-attachment-link"
+                        style={{ background: "none", border: "none", cursor: "pointer", color: "#2563eb", fontSize: 14, textDecoration: "underline" }}
+                        onClick={() => downloadAttachment(a)}
+                      >
+                        📎 {a.filename}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div style={{ marginTop: 24, paddingTop: 20, borderTop: "1px solid #e2e8f0" }}>
+              <div className="tk-detail-label" style={{ fontSize: 13, color: "#64748b", marginBottom: 12 }}>Approval Trail</div>
+              <div style={{ fontSize: 14, color: "#334155", lineHeight: 1.8 }}>
+                <div>• Submitted by <b>{detail.raised_by_name}</b> on {fmtDate(detail.created_at)}</div>
+                {detail.finance_action_at && (
+                  <div>
+                    • Finance (<b>{detail.finance_action_by}</b>) — <b>{STATUS_LABEL[detail.status]}</b>
+                    {" on "}{fmtDate(detail.finance_action_at)}
+                    {detail.finance_remarks ? `: "${detail.finance_remarks}"` : ""}
+                  </div>
+                )}
+                {detail.ceo_action_at && (
+                  <div>
+                    • CEO (<b>{detail.ceo_action_by}</b>) — <b>{detail.status}</b>
+                    {" on "}{fmtDate(detail.ceo_action_at)}
+                    {detail.ceo_remarks ? `: "${detail.ceo_remarks}"` : ""}
+                  </div>
+                )}
+                {detail.is_deleted && detail.deleted_at && (
+                  <div style={{ color: "#991b1b", marginTop: 8 }}>
+                    • Deleted by <b>{detail.deleted_by || "Finance Team"}</b>
+                    {" on "}{fmtDateTime(detail.deleted_at)}
+                    {detail.deletion_remarks ? `: "${detail.deletion_remarks}"` : ""}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ── LIST VIEW ───────────────────────────────────────────────────
   return (
-    <div className="tk-card">
-      <div className="tk-toolbar">
-        <div className="tk-filter-group">
+    <div className="tk-card" ref={cardRef}>
+      {/* Row 1 — status tabs + search */}
+      <div className="tk-toolbar" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 10 }}>
+        <div className="tk-filter-group" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {["all", "pending", "forwarded_to_ceo", "approved", "rejected"].map((s) => {
-            if (s !== "all" && counts[s] === 0) return null;
+            if (s !== "all" && counts[s] === 0 && statusFilter !== s) return null;
             const label = s === "all" ? "All" : STATUS_LABEL[s];
             return (
               <button
@@ -193,302 +542,297 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
         </div>
         <input
           className="tk-search-input"
-          placeholder="Search CB-1050, cb 1050, cb1050, 1050, purpose, department…"
+          style={{ flex: 1, minWidth: 260 }}
+          placeholder="Search CB-1050, cb1050, 1050, purpose, department, assignee…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
+
+      {/* Row 2 — department + date filters */}
+      <div
+        style={{
+          display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center",
+          padding: "12px 14px", background: "#f8fafc",
+          border: "1px solid #e2e8f0", borderRadius: 10, marginBottom: 14,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ fontSize: 12.5, color: "#475569", fontWeight: 600 }}>Department</span>
+          <select
+            className="tk-input"
+            value={departmentFilter}
+            onChange={(e) => setDepartmentFilter(e.target.value)}
+            style={{ minWidth: 180, padding: "6px 10px", fontSize: 13 }}
+          >
+            <option value="all">All Departments</option>
+            {departments.map((d) => (
+              <option key={d} value={d}>{d}</option>
+            ))}
+          </select>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ fontSize: 12.5, color: "#475569", fontWeight: 600 }}>Date basis</span>
+          <select
+            className="tk-input"
+            value={dateBasis}
+            onChange={(e) => setDateBasis(e.target.value)}
+            style={{ padding: "6px 10px", fontSize: 13 }}
+          >
+            <option value="created">Submitted On</option>
+            <option value="reference">Reference Date</option>
+          </select>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ fontSize: 12.5, color: "#475569", fontWeight: 600 }}>From</span>
+          <input
+            type="date"
+            className="tk-input"
+            value={dateFrom}
+            onChange={(e) => { setDateFrom(e.target.value); setDatePreset(""); }}
+            style={{ padding: "6px 10px", fontSize: 13, width: 140 }}
+          />
+          <span style={{ fontSize: 12.5, color: "#475569", fontWeight: 600 }}>To</span>
+          <input
+            type="date"
+            className="tk-input"
+            value={dateTo}
+            onChange={(e) => { setDateTo(e.target.value); setDatePreset(""); }}
+            style={{ padding: "6px 10px", fontSize: 13, width: 140 }}
+          />
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ fontSize: 12.5, color: "#475569", fontWeight: 600 }}>Quick</span>
+          <select
+            className="tk-input"
+            value={datePreset}
+            onChange={(e) => applyDatePreset(e.target.value)}
+            style={{ padding: "6px 10px", fontSize: 13 }}
+          >
+            <option value="">Custom</option>
+            <option value="today">Today</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="month">This month</option>
+            <option value="year">This year</option>
+          </select>
+        </div>
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            className="tk-btn tk-btn-secondary"
+            onClick={clearFilters}
+            style={{ marginLeft: "auto", padding: "6px 12px", fontSize: 13 }}
+            title="Clear all filters"
+          >
+            ✕ Clear filters
+          </button>
+        )}
+      </div>
+
+      {/* Result summary */}
+      {!loading && rows.length > 0 && (
+        <div style={{ fontSize: 12.5, color: "#667085", marginBottom: 8 }}>
+          {filtered.length === 0 ? (
+            <>No matches</>
+          ) : (
+            <>Showing <b>{startIdx + 1}</b>–<b>{endIdx}</b> of <b>{filtered.length}</b>
+              {filtered.length !== rows.length && <> (filtered from {rows.length})</>}
+            </>
+          )}
+          {departmentFilter !== "all" && <> · Dept: <b>{departmentFilter}</b></>}
+          {(dateFrom || dateTo) && (
+            <>
+              {" "}· {dateFrom && `from ${fmtDate(dateFrom)}`}
+              {dateFrom && dateTo ? " " : ""}
+              {dateTo && `to ${fmtDate(dateTo)}`}
+            </>
+          )}
+          {dateBasis === "reference" && (dateFrom || dateTo) && (
+            <span style={{ color: "#94a3b8" }}> (reference date)</span>
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div className="tk-loading">⏳ Loading CopperBook requests…</div>
       ) : filtered.length === 0 ? (
         <div className="tk-empty">
           <div className="tk-empty-icon">📘</div>
-          {mode === "inbox"
-            ? "No CopperBook requests to review."
-            : "You haven't submitted any CopperBook requests yet."}
+          {rows.length === 0
+            ? (mode === "inbox"
+                ? "No CopperBook requests to review."
+                : "You haven't submitted any CopperBook requests yet.")
+            : "No requests match the current filters. Try widening the date range or clearing the search."}
         </div>
       ) : (
-        <div className="tk-table-wrap">
-          <table className="tk-table">
-            <thead>
-              <tr>
-                <th>Request</th>
-                <th>Department</th>
-                <th>Assignee(s)</th>
-                {mode === "inbox" && <th>Raised By</th>}
-                <th>Amount</th>
-                <th>Reference Date</th>
-                <th>Status</th>
-                <th>Last Action</th>
-                <th>Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((r) => {
-                const lastAction =
-                  r.ceo_action_at ? `CEO · ${r.ceo_action_by || ""}` :
-                  r.finance_action_at ? `Finance · ${r.finance_action_by || ""}` :
-                  "—";
-                const amt = resolveAmount(r);
-                return (
-                  <tr key={r.id} onClick={() => setOpenId(r.id)} style={{ cursor: "pointer" }}>
-                    <td>
-                      <div className="tk-id">{r.request_number}</div>
-                      <div style={{ fontSize: 12.5, color: "#475569", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {r.purpose}
-                      </div>
-                    </td>
-                    <td>{r.department}</td>
-                    <td>
-                      {r.assignee_names && r.assignee_names.length
-                        ? r.assignee_names.join(", ")
-                        : <span style={{ color: "#98a2b3" }}>
-                            {r.is_payroll
-                              ? (r.employee_entries?.length ? "Payroll" : "Payroll (General)")
-                              : "Whole Department"}
-                          </span>}
-                    </td>
-                    {mode === "inbox" && <td>{r.raised_by_name}</td>}
-                    <td style={{ fontWeight: 600 }}>{amt != null ? fmtMoney(amt) : "—"}</td>
-                    <td style={{ fontSize: 12.5, color: "#475569" }}>
-                      {r.reference_date ? fmtDate(r.reference_date) : "—"}
-                    </td>
-                    <td>
-                      <span
-                        className="tk-badge"
-                        style={{
-                          background: `${STATUS_COLOR[r.status] || "#64748b"}20`,
-                          color: STATUS_COLOR[r.status] || "#64748b",
-                          fontWeight: 600,
-                        }}
-                      >
-                        {STATUS_LABEL[r.status] || r.status}
-                      </span>
-                    </td>
-                    <td style={{ fontSize: 12.5, color: "#475569" }}>{lastAction}</td>
-                    <td style={{ fontSize: 12.5, color: "#475569" }}>{fmtDate(r.created_at)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+        <>
+          <div className="tk-table-wrap">
+            <table className="tk-table">
+              <thead>
+                <tr>
+                  <th>Request</th>
+                  <th>Department</th>
+                  <th>Assignee(s)</th>
+                  {mode === "inbox" && <th>Raised By</th>}
+                  <th>Amount</th>
+                  <th>Reference Date</th>
+                  <th>Status</th>
+                  <th>Last Action</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pagedRows.map((r) => {
+                  const lastAction =
+                    r.ceo_action_at ? `CEO · ${r.ceo_action_by || ""}` :
+                    r.finance_action_at ? `Finance · ${r.finance_action_by || ""}` :
+                    "—";
+                  const amt = resolveAmount(r);
+                  return (
+                    <tr key={r.id} onClick={() => setOpenId(r.id)} style={{ cursor: "pointer" }}>
+                      <td>
+                        <div className="tk-id">{r.request_number}</div>
+                        <div style={{ fontSize: 12.5, color: "#475569", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {r.purpose}
+                        </div>
+                      </td>
+                      <td>{r.department}</td>
+                      <td>
+                        {r.assignee_names && r.assignee_names.length
+                          ? r.assignee_names.join(", ")
+                          : <span style={{ color: "#98a2b3" }}>
+                              {r.is_payroll
+                                ? (r.employee_entries?.length ? "Payroll" : "Payroll (General)")
+                                : "Whole Department"}
+                            </span>}
+                      </td>
+                      {mode === "inbox" && <td>{r.raised_by_name}</td>}
+                      <td style={{ fontWeight: 600 }}>{amt != null ? fmtMoney(amt) : "—"}</td>
+                      <td style={{ fontSize: 12.5, color: "#475569" }}>
+                        {r.reference_date ? fmtDate(r.reference_date) : "—"}
+                      </td>
+                      <td>
+                        <span
+                          className="tk-badge"
+                          style={{
+                            background: `${STATUS_COLOR[r.status] || "#64748b"}20`,
+                            color: STATUS_COLOR[r.status] || "#64748b",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {STATUS_LABEL[r.status] || r.status}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: 12.5, color: "#475569" }}>{lastAction}</td>
+                      <td style={{ fontSize: 12.5, color: "#475569" }}>{fmtDate(r.created_at)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
 
-      {/* Detail modal — also opens for deleted requests via ?open=<id> */}
-      {openId && (
-        <div className="tk-modal-overlay" onClick={closeModal}>
-          <div className="tk-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 900 }}>
-            <div className="tk-modal-header">
-              <div>
-                <h3 style={{ margin: 0, color: "#172033" }}>
-                  {detailLoading ? "Loading…" : (detail?.request_number || "CopperBook Request")}
-                </h3>
-                {detail && (
-                  <p style={{ margin: "4px 0 0", color: "#667085", fontSize: 13 }}>
-                    {detail.department} department · submitted by {detail.raised_by_name}
-                  </p>
-                )}
-              </div>
-              <button className="tk-modal-close" onClick={closeModal}>×</button>
+          {/* ✅ PAGINATION BAR */}
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 12,
+              marginTop: 16,
+              paddingTop: 14,
+              borderTop: "1px solid #e2e8f0",
+            }}
+          >
+            {/* Left: summary */}
+            <div style={{ fontSize: 13, color: "#475569" }}>
+              Page <b>{safePage}</b> of <b>{totalPages}</b>
+              <span style={{ color: "#94a3b8" }}> · </span>
+              Showing <b>{startIdx + 1}</b>–<b>{endIdx}</b> of <b>{filtered.length}</b>
             </div>
 
-            {detailLoading ? (
-              <div className="tk-loading">⏳ Loading request…</div>
-            ) : !detail ? (
-              <div className="tk-empty">
-                <div className="tk-empty-icon">⚠️</div>
-                Could not load this request.
-              </div>
-            ) : (
-              <>
-                {/* ✅ Deleted banner */}
-                {detail.is_deleted && (
-                  <div
-                    style={{
-                      margin: "0 0 16px", padding: "14px 16px", borderRadius: 10,
-                      background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b",
-                    }}
+            {/* Middle: page nav */}
+            <div style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(1)}
+                disabled={safePage === 1}
+                style={{ padding: "6px 10px", fontSize: 13 }}
+                title="First page"
+              >
+                « First
+              </button>
+              <button
+                type="button"
+                className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(safePage - 1)}
+                disabled={safePage === 1}
+                style={{ padding: "6px 10px", fontSize: 13 }}
+              >
+                ‹ Prev
+              </button>
+
+              {pageNumbers.map((p, i) =>
+                p === "…" ? (
+                  <span key={`e${i}`} style={{ padding: "0 4px", color: "#94a3b8" }}>…</span>
+                ) : (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => goToPage(p)}
+                    className={`tk-btn${p === safePage ? " tk-btn-primary" : " tk-btn-secondary"}`}
+                    style={{ padding: "6px 10px", fontSize: 13, minWidth: 34 }}
                   >
-                    <div style={{ fontWeight: 700, marginBottom: 8, fontSize: 14 }}>
-                      ⚠️ This request has been deleted
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 13 }}>
-                      <div><b>Deleted By:</b> {detail.deleted_by || "—"}</div>
-                      <div><b>Deleted On:</b> {detail.deleted_at ? fmtDateTime(detail.deleted_at) : "—"}</div>
-                      <div style={{ gridColumn: "1 / -1" }}>
-                        <b>Amount:</b>{" "}
-                        {resolveAmount(detail) != null ? fmtMoney(resolveAmount(detail)) : "—"}
-                      </div>
-                      {detail.deletion_remarks && (
-                        <div style={{ gridColumn: "1 / -1" }}>
-                          <b>Deletion Remarks:</b> {detail.deletion_remarks}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
+                    {p}
+                  </button>
+                )
+              )}
 
-                <div className="tk-detail-grid">
-                  <div className="tk-detail-item">
-                    <div className="tk-detail-label">Status</div>
-                    <div className="tk-detail-value">
-                      <span
-                        className="tk-badge"
-                        style={{
-                          background: `${STATUS_COLOR[detail.status] || "#64748b"}20`,
-                          color: STATUS_COLOR[detail.status] || "#64748b",
-                          fontWeight: 600,
-                        }}
-                      >
-                        {STATUS_LABEL[detail.status] || detail.status}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="tk-detail-item">
-                    <div className="tk-detail-label">Amount</div>
-                    <div className="tk-detail-value" style={{ fontWeight: 700 }}>
-                      {resolveAmount(detail) != null ? fmtMoney(resolveAmount(detail)) : "—"}
-                    </div>
-                  </div>
-                  <div className="tk-detail-item">
-                    <div className="tk-detail-label">Route</div>
-                    <div className="tk-detail-value">
-                      {detail.is_payroll
-                        ? (detail.employee_entries?.length
-                            ? "Payroll (per-employee)"
-                            : "Payroll (general expense)")
-                        : (detail.assignee_names && detail.assignee_names.length
-                            ? detail.assignee_names.join(", ")
-                            : "Whole Department")}
-                    </div>
-                  </div>
-                  <div className="tk-detail-item">
-                    <div className="tk-detail-label">Reference Date</div>
-                    <div className="tk-detail-value">
-                      {detail.reference_date ? fmtDate(detail.reference_date) : "—"}
-                    </div>
-                  </div>
-                  <div className="tk-detail-item">
-                    <div className="tk-detail-label">Created</div>
-                    <div className="tk-detail-value">{fmtDate(detail.created_at)}</div>
-                  </div>
-                  <div className="tk-detail-item">
-                    <div className="tk-detail-label">Purpose</div>
-                    <div className="tk-detail-value">{detail.purpose}</div>
-                  </div>
-                </div>
+              <button
+                type="button"
+                className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(safePage + 1)}
+                disabled={safePage === totalPages}
+                style={{ padding: "6px 10px", fontSize: 13 }}
+              >
+                Next ›
+              </button>
+              <button
+                type="button"
+                className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(totalPages)}
+                disabled={safePage === totalPages}
+                style={{ padding: "6px 10px", fontSize: 13 }}
+                title="Last page"
+              >
+                Last »
+              </button>
+            </div>
 
-                <div style={{ marginTop: 12 }}>
-                  <div className="tk-detail-label">Description</div>
-                  <div className="tk-desc-box">{detail.description}</div>
-                </div>
-
-                {detail.remarks && (
-                  <div style={{ marginTop: 12 }}>
-                    <div className="tk-detail-label">Remarks</div>
-                    <div className="tk-desc-box">{detail.remarks}</div>
-                  </div>
-                )}
-
-                {detail.is_payroll && detail.employee_entries?.length > 0 && (
-                  <div style={{ marginTop: 16 }}>
-                    <div style={{ fontSize: 12, color: "#6b7280", marginBottom: 6 }}>
-                      Employee Payroll Entries
-                    </div>
-                    <table className="tk-table">
-                      <thead>
-                        <tr>
-                          <th>Employee</th>
-                          <th>Department</th>
-                          <th>Monthly Salary</th>
-                          <th>TD/DA</th>
-                          <th>Total</th>
-                          <th>Status</th>
-                          <th>Remarks</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {detail.employee_entries.map((e) => {
-                          const c = ENTRY_STATUS_COLOR[e.status] || ENTRY_STATUS_COLOR.pending;
-                          return (
-                            <tr key={e.id}>
-                              <td><b>{e.employee_name}</b></td>
-                              <td>{e.employee_department || "—"}</td>
-                              <td>{fmtMoney(e.monthly_salary)}</td>
-                              <td>{fmtMoney(e.td_da)}</td>
-                              <td><b>{fmtMoney(e.total_amount)}</b></td>
-                              <td>
-                                <span style={{
-                                  background: c.bg, color: c.fg, padding: "2px 8px",
-                                  borderRadius: 10, fontSize: 12, fontWeight: 600,
-                                  textTransform: "capitalize",
-                                }}>
-                                  {e.status}
-                                </span>
-                              </td>
-                              <td style={{ fontSize: 12, color: "#64748b" }}>
-                                {e.remarks || "—"}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {detail.attachments && detail.attachments.length > 0 && (
-                  <div style={{ marginTop: 12 }}>
-                    <div className="tk-detail-label">Attachments</div>
-                    <ul style={{ marginTop: 6, paddingLeft: 18 }}>
-                      {detail.attachments.map((a) => (
-                        <li key={a.id}>
-                          <button
-                            className="tk-attachment-link"
-                            style={{ background: "none", border: "none", cursor: "pointer", color: "#2563eb" }}
-                            onClick={() => downloadAttachment(a)}
-                          >
-                            📎 {a.filename}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                <div style={{ marginTop: 16 }}>
-                  <div className="tk-detail-label">Approval Trail</div>
-                  <div style={{ fontSize: 13, color: "#334155", lineHeight: 1.7 }}>
-                    <div>• Submitted by <b>{detail.raised_by_name}</b> on {fmtDate(detail.created_at)}</div>
-                    {detail.finance_action_at && (
-                      <div>
-                        • Finance (<b>{detail.finance_action_by}</b>) — <b>{STATUS_LABEL[detail.status]}</b>
-                        {" on "}{fmtDate(detail.finance_action_at)}
-                        {detail.finance_remarks ? `: "${detail.finance_remarks}"` : ""}
-                      </div>
-                    )}
-                    {detail.ceo_action_at && (
-                      <div>
-                        • CEO (<b>{detail.ceo_action_by}</b>) — <b>{detail.status}</b>
-                        {" on "}{fmtDate(detail.ceo_action_at)}
-                        {detail.ceo_remarks ? `: "${detail.ceo_remarks}"` : ""}
-                      </div>
-                    )}
-                    {detail.is_deleted && detail.deleted_at && (
-                      <div style={{ color: "#991b1b" }}>
-                        • Deleted by <b>{detail.deleted_by || "Finance Team"}</b>
-                        {" on "}{fmtDateTime(detail.deleted_at)}
-                        {detail.deletion_remarks ? `: "${detail.deletion_remarks}"` : ""}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </>
-            )}
+            {/* Right: page size */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "#475569" }}>
+              <span>Rows per page:</span>
+              <select
+                className="tk-input"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                style={{ padding: "6px 8px", fontSize: 13 }}
+              >
+                <option value={10}>10</option>
+                <option value={25}>25</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+              </select>
+            </div>
           </div>
-        </div>
+        </>
       )}
     </div>
   );

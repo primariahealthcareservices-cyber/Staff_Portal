@@ -398,7 +398,7 @@ const Login = () => {
 
           <div className="login-card__footer">
             Need help? <a href="mailto:support@primaria.com">Contact IT Support</a>
-          </div>
+          </div>  
         </div>
       </div>
     </>

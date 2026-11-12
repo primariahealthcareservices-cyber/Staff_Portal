@@ -7,7 +7,6 @@ import traceback
 
 notifications_bp = Blueprint("notifications", __name__)
 
-
 @notifications_bp.route("/my", methods=["GET"])
 @jwt_required()
 def my_notifications():
@@ -25,7 +24,7 @@ def my_notifications():
                 "id": n.id,
                 "message": n.message,
                 "is_read": n.is_read,
-                # ✅ NEW — needed so the frontend can wire the "View" button
+                # ✅ Needed so the frontend can wire the "View" button
                 "related_type": n.related_type,
                 "related_id": n.related_id,
             }

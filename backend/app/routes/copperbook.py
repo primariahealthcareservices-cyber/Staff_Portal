@@ -1,4 +1,4 @@
-# app/routes/copperbook.py
+# backend/app/routes/copperbook.py
 import os
 import json
 import traceback
@@ -64,6 +64,54 @@ def _matches_search(req, q_norm, q_raw):
         if field and q_raw in str(field).lower():
             return True
     return False
+
+
+# ─── NEW: filter helpers ───────────────────────────────────────────────────
+def _parse_ymd(raw):
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _apply_list_filters(rows, *, dept, status, from_date, to_date, date_basis="created"):
+    """
+    Filter a Python list of CopperBookRequest objects.
+    `date_basis` is "created" (default, on created_at) or "reference"
+    (on reference_date when available).
+    """
+    if dept and dept != "all":
+        rows = [r for r in rows if r.department == dept]
+
+    if status and status != "all":
+        rows = [r for r in rows if r.status == status]
+
+    fd = _parse_ymd(from_date)
+    td = _parse_ymd(to_date)
+
+    if fd or td:
+        def _row_date(r):
+            if date_basis == "reference":
+                return getattr(r, "reference_date", None)
+            created = r.created_at
+            return created.date() if created else None
+
+        def _keep(r):
+            d = _row_date(r)
+            if d is None:
+                return False
+            if fd and d < fd:
+                return False
+            if td and d > td:
+                return False
+            return True
+
+        rows = [r for r in rows if _keep(r)]
+
+    return rows
 
 
 # ─── Notifications ─────────────────────────────────────────────────────────
@@ -150,7 +198,6 @@ def _serialize(r, include_files=False):
         "ceo_remarks": r.ceo_remarks,
         "created_at": r.created_at.isoformat() if r.created_at else None,
         "employee_entries": [_entry_to_dict(e) for e in r.employee_entries],
-        # ✅ always present so frontend never sees undefined
         "is_deleted": bool(getattr(r, "is_deleted", False)),
         "deleted_at": r.deleted_at.isoformat() if getattr(r, "deleted_at", None) else None,
         "deleted_by": getattr(r, "deleted_by", None),
@@ -706,7 +753,7 @@ def resync_pending():
     }), 200
 
 
-# ─── List endpoints (search + soft-delete aware) ───────────────────────────
+# ─── List endpoints (search + date + department filter + soft-delete aware)
 @copperbook_bp.route("/my", methods=["GET", "OPTIONS"])
 @jwt_required()
 def my_requests():
@@ -716,6 +763,12 @@ def my_requests():
     q_raw = (request.args.get("search") or "").strip().lower()
     q_norm = _norm(q_raw)
 
+    dept = (request.args.get("department") or "").strip()
+    status = (request.args.get("status") or "").strip()
+    from_date = (request.args.get("from_date") or "").strip()
+    to_date = (request.args.get("to_date") or "").strip()
+    date_basis = (request.args.get("date_basis") or "created").strip()
+
     rows = (CopperBookRequest.query
             .filter_by(raised_by_id=uid)
             .filter(getattr(CopperBookRequest, "is_deleted", False) == False)  # noqa: E712
@@ -723,6 +776,11 @@ def my_requests():
 
     if q_raw:
         rows = [r for r in rows if _matches_search(r, q_norm, q_raw)]
+
+    rows = _apply_list_filters(
+        rows, dept=dept, status=status,
+        from_date=from_date, to_date=to_date, date_basis=date_basis,
+    )
 
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
 
@@ -741,6 +799,12 @@ def inbox():
     q_norm = _norm(q_raw)
     not_deleted = getattr(CopperBookRequest, "is_deleted", False) == False  # noqa: E712
 
+    dept = (request.args.get("department") or "").strip()
+    status = (request.args.get("status") or "").strip()
+    from_date = (request.args.get("from_date") or "").strip()
+    to_date = (request.args.get("to_date") or "").strip()
+    date_basis = (request.args.get("date_basis") or "created").strip()
+
     if user.role == "admin":
         rows = (CopperBookRequest.query.filter(not_deleted)
                 .order_by(CopperBookRequest.created_at.desc()).all())
@@ -758,13 +822,17 @@ def inbox():
     if q_raw:
         rows = [r for r in rows if _matches_search(r, q_norm, q_raw)]
 
+    rows = _apply_list_filters(
+        rows, dept=dept, status=status,
+        from_date=from_date, to_date=to_date, date_basis=date_basis,
+    )
+
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
 
 
 @copperbook_bp.route("/<int:rid>", methods=["GET", "OPTIONS"])
 @jwt_required()
 def detail(rid):
-    # ✅ Works for deleted requests too — needed for notification popup
     if request.method == "OPTIONS":
         return ("", 204)
     r = CopperBookRequest.query.get_or_404(rid)
@@ -842,7 +910,6 @@ def _apply_financehub_edit(req, data):
 
 
 def _apply_financehub_delete(req, data):
-    # idempotent
     if getattr(req, "is_deleted", False):
         return jsonify({
             "message": "Already deleted.",
@@ -852,7 +919,8 @@ def _apply_financehub_delete(req, data):
     req.is_deleted = True
     req.deleted_at = datetime.utcnow()
     req.deleted_by = (data.get("deleted_by") or "Finance Team").strip() or "Finance Team"
-    req.deletion_remarks = (data.get("remarks") or "").strip() or None
+    req.deletion_remarks = (data.get("remarks") or data.get("deletion_remarks") or "").strip() or None
+
     db.session.commit()
 
     raiser = User.query.get(req.raised_by_id)
@@ -867,14 +935,18 @@ def _apply_financehub_delete(req, data):
             "Deleted On": _fmt_dt(req.deleted_at),
         }
         if req.deletion_remarks:
-            details["Remarks"] = req.deletion_remarks
+            details["Deletion Reason"] = req.deletion_remarks
         if getattr(req, "reference_date", None):
             details["Reference Date"] = req.reference_date.strftime("%d %b %Y")
 
+        notif_msg = f"Your CopperBook {req.request_number} was deleted by {req.deleted_by}."
+        if req.deletion_remarks:
+            notif_msg += f" Reason: {req.deletion_remarks}"
+
         _notify(
             raiser.id,
-            f"Your CopperBook {req.request_number} was deleted by {req.deleted_by}.",
-            req.id,   # ✅ related_id → frontend can open this exact request
+            notif_msg,
+            req.id,
             email_subject=f"CopperBook — Request {req.request_number} Deleted",
             email_heading="CopperBook Request Deleted",
             email_intro=(
