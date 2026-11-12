@@ -5,6 +5,7 @@ import traceback
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import requests
+from sqlalchemy.orm import selectinload
 
 from flask import Blueprint, request, jsonify, Response, current_app
 from flask_jwt_extended import jwt_required, get_jwt_identity
@@ -13,6 +14,7 @@ from app import db
 from app.models import User, Notification
 from app.models_copperbook import (
     CopperBookRequest, CopperBookAssignee, CopperBookAttachment, CopperBookEmployeeEntry,
+    CopperBookMonthlyCash,
 )
 from app.email_templates import send_branded_email
 
@@ -36,19 +38,17 @@ BASE_CATEGORIES = (
 )
 DEPT_EXTRA_CATEGORIES = {CORPORATE_DEPARTMENT: ("Capital Equity",)}
 
+FIXED_OPENING_MONTH = (2026, 1)
+FIXED_OPENING_BALANCE = 1_000_000.0
 
 def allowed_categories(department: str):
     return set(BASE_CATEGORIES) | set(DEPT_EXTRA_CATEGORIES.get(department, ()))
 
-
 MAX_BYTES = 10 * 1024 * 1024
 _EMAIL_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cb-mail")
 
-
-# ─── Search helpers ────────────────────────────────────────────────────────
 def _norm(s):
     return "".join(ch for ch in (s or "").lower() if ch.isalnum())
-
 
 def _matches_search(req, q_norm, q_raw):
     if not q_raw:
@@ -65,8 +65,6 @@ def _matches_search(req, q_norm, q_raw):
             return True
     return False
 
-
-# ─── NEW: filter helpers ───────────────────────────────────────────────────
 def _parse_ymd(raw):
     raw = (raw or "").strip()
     if not raw:
@@ -76,16 +74,9 @@ def _parse_ymd(raw):
     except ValueError:
         return None
 
-
 def _apply_list_filters(rows, *, dept, status, from_date, to_date, date_basis="created"):
-    """
-    Filter a Python list of CopperBookRequest objects.
-    `date_basis` is "created" (default, on created_at) or "reference"
-    (on reference_date when available).
-    """
     if dept and dept != "all":
         rows = [r for r in rows if r.department == dept]
-
     if status and status != "all":
         rows = [r for r in rows if r.status == status]
 
@@ -113,8 +104,6 @@ def _apply_list_filters(rows, *, dept, status, from_date, to_date, date_basis="c
 
     return rows
 
-
-# ─── Notifications ─────────────────────────────────────────────────────────
 def _notify(user_id, message, related_id=None, *, email_subject=None,
             email_heading=None, email_intro=None, email_details=None,
             email_message=None, email_closing=None):
@@ -153,8 +142,6 @@ def _notify(user_id, message, related_id=None, *, email_subject=None,
 
     _EMAIL_POOL.submit(_send, app)
 
-
-# ─── Serializers ───────────────────────────────────────────────────────────
 def _entry_to_dict(e, include_file=False):
     return {
         "id": e.id, "employee_id": e.employee_id, "employee_name": e.employee_name,
@@ -169,14 +156,12 @@ def _entry_to_dict(e, include_file=False):
         "attachment_mimetype": e.attachment_mimetype,
     }
 
-
 def _request_amount(r):
     if r.amount is not None:
         return float(r.amount)
     if r.is_payroll and r.employee_entries:
         return float(sum((e.total_amount or 0) for e in r.employee_entries))
     return None
-
 
 def _serialize(r, include_files=False):
     data = {
@@ -207,17 +192,14 @@ def _serialize(r, include_files=False):
         data["attachments"] = [{"id": f.id, "filename": f.filename} for f in r.attachments]
     return data
 
-
 def _fmt_money(v):
     try:
         return f"₹ {float(v):,.2f}"
     except Exception:
         return "—"
 
-
 def _fmt_dt(dt):
     return dt.strftime("%d %b %Y, %I:%M %p") if dt else "—"
-
 
 def _parse_reference_date():
     raw = (request.form.get("reference_date") or "").strip()
@@ -228,12 +210,9 @@ def _parse_reference_date():
     except ValueError:
         return None, "Invalid reference_date format (expected YYYY-MM-DD)."
 
-
-# ── FinanceHub push ────────────────────────────────────────────────────────
 def _intake_url():
     base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
     return f"{base}/api/copperbook/intake" if base else None
-
 
 def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
     base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
@@ -283,13 +262,8 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         if amt is not None:
             data_payload["amount"] = str(amt)
 
-        print(f"[copperbook] push {req.request_number} → {url} "
-              f"(files={len(files)}, token_len={len(token)})")
-
         resp = requests.post(url, data=data_payload, files=files,
                              headers={"X-Service-Token": token}, timeout=20)
-        print(f"[copperbook] push {req.request_number} → financehub "
-              f"{resp.status_code} ({len(resp.content or b'')} bytes)")
 
         if resp.ok:
             try:
@@ -299,20 +273,156 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
             db.session.commit()
             return True, f"ok (HTTP {resp.status_code})"
 
-        body = (resp.text or "")[:800]
-        err = f"Billing Portal returned HTTP {resp.status_code} at {url}: {body}"
-        print(f"[copperbook] push FAILED for {req.request_number}: {err}")
-        return False, err
-
-    except requests.exceptions.Timeout:
-        return False, f"Timeout (>20s) reaching {url}"
-    except requests.exceptions.ConnectionError as e:
-        return False, f"Connection error reaching {url}: {e}"
+        return False, f"Billing Portal returned HTTP {resp.status_code}"
     except Exception as e:
-        return False, f"Unexpected error pushing to {url}: {e}"
+        return False, str(e)
 
+# ============================================================================
+# ✅ NEW: Monthly Rollback Calculation & Sync endpoints
+# ============================================================================
+def _is_capital_equity(r):
+    cat = (r.category or "").strip().lower()
+    dept = (r.department or "").strip().lower()
+    return cat == "capital equity" and "corporate" in dept
 
-# ── Diagnostics ────────────────────────────────────────────────────────────
+def _amounts_by_status(r):
+    out = {"approved": 0.0, "rejected": 0.0, "pending": 0.0}
+    if r.is_payroll and r.employee_entries:
+        for e in r.employee_entries:
+            key = e.status if e.status in out else "pending"
+            out[key] += float(e.total_amount or 0)
+        return out
+    amt = float(_request_amount(r) or 0)
+    if r.status == "approved":
+        out["approved"] = amt
+    elif r.status == "rejected":
+        out["rejected"] = amt
+    else:
+        out["pending"] = amt
+    return out
+
+def _effective_date(r):
+    ref = getattr(r, "reference_date", None)
+    if ref: return ref
+    return r.created_at.date() if r.created_at else None
+
+def _monthly_rollback_staff():
+    rows = CopperBookRequest.query.options(selectinload(CopperBookRequest.employee_entries)).all()
+
+    per_month = {}
+    for r in rows:
+        d = _effective_date(r)
+        if d is None: continue
+        if _is_capital_equity(r):
+            if r.status == "rejected": continue
+            ce, ap = float(_request_amount(r) or 0), 0.0
+        else:
+            ce, ap = 0.0, _amounts_by_status(r)["approved"]
+        b = per_month.setdefault((d.year, d.month), [0.0, 0.0])
+        b[0] += ce
+        b[1] += ap
+
+    today = datetime.utcnow().date()
+    earliest_year = min(per_month)[0] if per_month else today.year
+    first = (earliest_year, 1)
+    last = max(max(per_month) if per_month else (today.year, today.month), (today.year, today.month))
+
+    cash_overrides = {c.month: float(c.available_cash) for c in CopperBookMonthlyCash.query.all()}
+
+    result = []
+    prev_current_balance = 0.0
+    running_approved = 0.0
+
+    y, m = first
+    while (y, m) <= last:
+        if (y, m) == FIXED_OPENING_MONTH:
+            prev_current_balance = FIXED_OPENING_BALANCE
+
+        ce, ap = per_month.get((y, m), (0.0, 0.0))
+
+        roll_over_balance = round(prev_current_balance, 2)
+        actual_balance    = round(roll_over_balance + ce, 2)
+        current_balance   = round(actual_balance - ap, 2)
+
+        month_str = f"{y:04d}-{m:02d}"
+        if month_str in cash_overrides:
+            available_cash = cash_overrides[month_str]
+            discrepancy = round(current_balance - available_cash, 2)
+        else:
+            available_cash = current_balance
+            discrepancy = 0.0
+
+        running_approved += ap
+
+        result.append({
+            "month":               month_str,
+            "capital_equity":      round(ce, 2),
+            "approved":            round(ap, 2),
+            "balance":             current_balance,
+            "equity_added":        round(ce, 2),
+            "roll_over_balance":   roll_over_balance,
+            "actual_balance":      actual_balance,
+            "cumulative_approved": round(running_approved, 2),
+            "current_balance":     current_balance,
+            "available_cash":      available_cash,
+            "discrepancy":         discrepancy,
+        })
+
+        prev_current_balance = current_balance
+        m += 1
+        if m == 13:
+            y, m = y + 1, 1
+
+    return result
+
+@copperbook_bp.route("/monthly-rollback", methods=["GET"])
+@jwt_required()
+def get_monthly_rollback():
+    return jsonify(_monthly_rollback_staff()), 200
+
+@copperbook_bp.route("/monthly-cash", methods=["POST", "OPTIONS"])
+@jwt_required()
+def update_monthly_cash():
+    if request.method == "OPTIONS": return ("", 204)
+    uid = int(get_jwt_identity())
+    user = User.query.get(uid)
+    if not user or user.role not in ("SuperAdmin", "admin", "Corporate"):
+        return jsonify({"error": "Forbidden"}), 403
+
+    data = request.get_json(silent=True) or {}
+    month = data.get("month")
+    amount = data.get("available_cash")
+
+    if not month or amount is None:
+        return jsonify({"error": "month and available_cash are required"}), 400
+
+    cash = CopperBookMonthlyCash.query.filter_by(month=month).first()
+    if not cash:
+        cash = CopperBookMonthlyCash(month=month, available_cash=amount)
+        db.session.add(cash)
+    else:
+        cash.available_cash = amount
+
+    db.session.commit()
+
+    # Sync to Billing Portal
+    base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    if base and token:
+        try:
+            requests.post(
+                f"{base}/api/copperbook/intake-cash",
+                json={"month": month, "available_cash": float(amount)},
+                headers={"X-Service-Token": token},
+                timeout=5,
+            )
+        except Exception as e:
+            print(f"[copperbook] cash sync to billing portal failed: {e}")
+            return jsonify({"message": "Saved locally, but failed to sync to Billing Portal.", "warning": str(e)}), 200
+
+    return jsonify({"message": "Cash updated", "month": month, "available_cash": amount}), 200
+# ============================================================================
+
 @copperbook_bp.route("/config-check", methods=["GET", "OPTIONS"])
 @jwt_required()
 def config_check():
@@ -340,7 +450,6 @@ def config_check():
         "resolved_intake_url": f"{base}/api/copperbook/intake" if base else None,
         "resolved_ping_url": f"{base}/api/copperbook/intake-ping" if base else None,
     }), 200
-
 
 @copperbook_bp.route("/test-push", methods=["POST", "OPTIONS"])
 @jwt_required()
@@ -391,7 +500,6 @@ def test_push():
         diag["error"] = str(e)
     return jsonify(diag), 200
 
-
 @copperbook_bp.route("/unpushed", methods=["GET", "OPTIONS"])
 @jwt_required()
 def unpushed():
@@ -414,8 +522,6 @@ def unpushed():
         } for r in rows],
     }), 200
 
-
-# ── Core endpoints ─────────────────────────────────────────────────────────
 @copperbook_bp.route("/sync-ping", methods=["GET", "POST", "OPTIONS"])
 def sync_ping():
     if request.method == "OPTIONS":
@@ -426,7 +532,6 @@ def sync_ping():
         "expected_token_set": bool(expected),
         "match": (expected or "") == (got or ""),
     }), 200
-
 
 @copperbook_bp.route("/financehub-check", methods=["GET", "OPTIONS"])
 @jwt_required()
@@ -459,7 +564,6 @@ def financehub_check():
         out["ok"] = False
         out["problem"] = f"Could not reach FinanceHub: {e}"
     return jsonify(out), 200
-
 
 @copperbook_bp.route("/create", methods=["POST", "OPTIONS"])
 @jwt_required()
@@ -710,7 +814,6 @@ def _resync_one(req):
     mode = "employees" if (req.is_payroll and req.employee_entries) else ("general" if req.is_payroll else "")
     return _push_to_financehub(req, user, names, mode)
 
-
 @copperbook_bp.route("/resync/<int:rid>", methods=["POST", "OPTIONS"])
 @jwt_required()
 def resync_one(rid):
@@ -725,7 +828,6 @@ def resync_one(rid):
         "request_number": req.request_number, "synced": ok,
         "message": msg, "intake_url": _intake_url(),
     }), (200 if ok else 502)
-
 
 @copperbook_bp.route("/resync-pending", methods=["POST", "OPTIONS"])
 @jwt_required()
@@ -752,8 +854,6 @@ def resync_pending():
         "results": results,
     }), 200
 
-
-# ─── List endpoints (search + date + department filter + soft-delete aware)
 @copperbook_bp.route("/my", methods=["GET", "OPTIONS"])
 @jwt_required()
 def my_requests():
@@ -771,7 +871,7 @@ def my_requests():
 
     rows = (CopperBookRequest.query
             .filter_by(raised_by_id=uid)
-            .filter(getattr(CopperBookRequest, "is_deleted", False) == False)  # noqa: E712
+            .filter(getattr(CopperBookRequest, "is_deleted", False) == False)
             .order_by(CopperBookRequest.created_at.desc()).all())
 
     if q_raw:
@@ -783,7 +883,6 @@ def my_requests():
     )
 
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
-
 
 @copperbook_bp.route("/inbox", methods=["GET", "OPTIONS"])
 @jwt_required()
@@ -797,7 +896,7 @@ def inbox():
 
     q_raw = (request.args.get("search") or "").strip().lower()
     q_norm = _norm(q_raw)
-    not_deleted = getattr(CopperBookRequest, "is_deleted", False) == False  # noqa: E712
+    not_deleted = getattr(CopperBookRequest, "is_deleted", False) == False
 
     dept = (request.args.get("department") or "").strip()
     status = (request.args.get("status") or "").strip()
@@ -829,7 +928,6 @@ def inbox():
 
     return jsonify({"requests": [_serialize(r) for r in rows]}), 200
 
-
 @copperbook_bp.route("/<int:rid>", methods=["GET", "OPTIONS"])
 @jwt_required()
 def detail(rid):
@@ -837,7 +935,6 @@ def detail(rid):
         return ("", 204)
     r = CopperBookRequest.query.get_or_404(rid)
     return jsonify(_serialize(r, include_files=True)), 200
-
 
 @copperbook_bp.route("/attachment/<int:aid>", methods=["GET", "OPTIONS"])
 @jwt_required()
@@ -847,7 +944,6 @@ def download(aid):
     a = CopperBookAttachment.query.get_or_404(aid)
     return Response(a.file_data, mimetype=a.mimetype or "application/octet-stream",
                     headers={"Content-Disposition": f'attachment; filename="{a.filename}"'})
-
 
 @copperbook_bp.route("/employee-attachment/<int:entry_id>", methods=["GET", "OPTIONS"])
 @jwt_required()
@@ -864,8 +960,6 @@ def download_employee_attachment(entry_id):
                  f'attachment; filename="{entry.attachment_original_name or entry.attachment_filename}"'},
     )
 
-
-# ─── Sync from FinanceHub (edit / delete) ──────────────────────────────────
 def _apply_financehub_edit(req, data):
     dept = (data.get("department") or "").strip()
     if dept:
@@ -905,9 +999,7 @@ def _apply_financehub_edit(req, data):
             return jsonify({"error": "Invalid reference_date (YYYY-MM-DD)."}), 400
 
     db.session.commit()
-    print(f"[copperbook/sync] {req.request_number}: edit applied from FinanceHub")
     return jsonify({"message": "Edit synced.", "request": _serialize(req)}), 200
-
 
 def _apply_financehub_delete(req, data):
     if getattr(req, "is_deleted", False):
@@ -963,12 +1055,10 @@ def _apply_financehub_delete(req, data):
         )
         db.session.commit()
 
-    print(f"[copperbook/sync] {req.request_number}: soft-deleted by {req.deleted_by}")
     return jsonify({
         "message": "Deleted.",
         "request_number": req.request_number,
     }), 200
-
 
 @copperbook_bp.route("/sync", methods=["POST", "OPTIONS"])
 def sync_from_financehub():
@@ -1039,7 +1129,6 @@ def sync_from_financehub():
                 changed_entries.append(entry)
 
         db.session.commit()
-        print(f"[copperbook/sync] {req.request_number}: {old_status} → {req.status}")
 
         raiser = User.query.get(req.raised_by_id)
         if raiser:

@@ -28,7 +28,6 @@ class CopperBookRequest(db.Model):
     ceo_action_at = db.Column(db.DateTime, nullable=True)
     ceo_remarks = db.Column(db.Text, nullable=True)
 
-    # ✅ soft-delete — hidden from lists but still viewable via notification
     is_deleted = db.Column(db.Boolean, default=False, nullable=False, index=True)
     deleted_at = db.Column(db.DateTime, nullable=True)
     deleted_by = db.Column(db.String(150), nullable=True)
@@ -81,3 +80,13 @@ class CopperBookEmployeeEntry(db.Model):
     attachment_filename = db.Column(db.String(255), nullable=True)
     attachment_original_name = db.Column(db.String(255), nullable=True)
     attachment_mimetype = db.Column(db.String(100), nullable=True)
+
+
+# ✅ NEW MODEL for Monthly Available Cash
+class CopperBookMonthlyCash(db.Model):
+    __tablename__ = "copper_book_monthly_cash"
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    month = db.Column(db.String(7), unique=True, nullable=False, index=True) # Format: 'YYYY-MM'
+    available_cash = db.Column(db.Numeric(14, 2), nullable=False, default=0)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -54,6 +54,15 @@ function fmtMoney(v) {
   return `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function fmtMonthLabel(m) {
+  if (!m) return "—";
+  const match = /^(\d{4})-(\d{2})$/.exec(String(m));
+  if (!match) return m;
+  const dt = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+  if (isNaN(dt)) return m;
+  return dt.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+}
+
 function resolveAmount(r) {
   if (r.amount != null && r.amount !== "") return Number(r.amount);
   if (r.is_payroll && r.employee_entries?.length) {
@@ -69,7 +78,6 @@ function digitsOnly(s) {
   return String(s || "").replace(/\D/g, "");
 }
 
-// ── Date helpers (local-safe YMD) ────────────────────────────────
 function toYMD(d) {
   if (!d) return "";
   const dt = new Date(d);
@@ -96,9 +104,7 @@ function startOfYearYMD() {
   return toYMD(d);
 }
 
-// ── Pagination helpers ──────────────────────────────────────────
 function buildPageNumbers(current, total) {
-  // total <= 7 → show all
   if (total <= 7) {
     return Array.from({ length: total }, (_, i) => i + 1);
   }
@@ -116,19 +122,14 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // Status filter
   const [statusFilter, setStatusFilter] = useState("all");
-  // Search
   const [search, setSearch] = useState("");
-  // Department filter
   const [departmentFilter, setDepartmentFilter] = useState("all");
-  // Date range filter
-  const [dateBasis, setDateBasis] = useState("created"); // "created" | "reference"
+  const [dateBasis, setDateBasis] = useState("created");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [datePreset, setDatePreset] = useState("");
 
-  // Pagination state
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const cardRef = useRef(null);
@@ -137,7 +138,20 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  // ── NEW: Monthly Rollback state ──
+  const [rollbackData, setRollbackData] = useState([]);
+  const [rollYear, setRollYear] = useState("all");
+  const [rollHideEmpty, setRollHideEmpty] = useState(true);
+  const [rollNewestFirst, setRollNewestFirst] = useState(true);
+  const [savingCash, setSavingCash] = useState(false);
+
   const endpoint = mode === "inbox" ? "inbox" : "my";
+
+  const currentUser = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem("user") || "{}"); }
+    catch { return {}; }
+  }, []);
+  const isAdmin = ["SuperAdmin", "admin", "Corporate"].includes(currentUser?.role);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -147,9 +161,18 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       .catch(() => setLoading(false));
   }, [endpoint]);
 
-  useEffect(() => { load(); }, [load]);
+  const loadRollback = useCallback(() => {
+    fetch(`${API}/copperbook/monthly-rollback`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => setRollbackData(Array.isArray(d) ? d : []))
+      .catch(() => setRollbackData([]));
+  }, []);
 
-  // Read ?open=<id> from URL
+  useEffect(() => { 
+    load(); 
+    loadRollback();
+  }, [load, loadRollback]);
+
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -158,12 +181,10 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     } catch { /* ignore */ }
   }, []);
 
-  // Prop-based open
   useEffect(() => {
     if (initialOpenId) setOpenId(initialOpenId);
   }, [initialOpenId]);
 
-  // Fetch detail
   useEffect(() => {
     if (!openId) { setDetail(null); return; }
     setDetailLoading(true);
@@ -173,7 +194,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       .catch(() => setDetailLoading(false));
   }, [openId]);
 
-  // ✅ Reset to page 1 whenever any filter/search changes
   useEffect(() => {
     setPage(1);
   }, [search, statusFilter, departmentFilter, dateFrom, dateTo, dateBasis, pageSize]);
@@ -207,18 +227,40 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       .catch(() => alert("Could not download attachment."));
   }
 
-  // ── Derived: unique departments in current dataset ──────────────
+  const handleCashSave = async (month, amount) => {
+    setSavingCash(true);
+    try {
+      const res = await fetch(`${API}/copperbook/monthly-cash`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ month, available_cash: Number(amount) })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to update");
+      // Update local state
+      setRollbackData(prev => prev.map(r => {
+        if (r.month === month) {
+          const discrepancy = Number(r.current_balance) - Number(amount);
+          return { ...r, available_cash: Number(amount), discrepancy: Number(discrepancy.toFixed(2)) };
+        }
+        return r;
+      }));
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setSavingCash(false);
+    }
+  };
+
   const departments = useMemo(() => {
     const s = new Set();
     rows.forEach((r) => { if (r.department) s.add(r.department); });
     return Array.from(s).sort((a, b) => a.localeCompare(b));
   }, [rows]);
 
-  // Stage 1: department + date
   const preFiltered = useMemo(() => {
     return rows.filter((r) => {
       if (departmentFilter !== "all" && r.department !== departmentFilter) return false;
-
       let rowDate = "";
       if (dateBasis === "reference") {
         rowDate = r.reference_date ? String(r.reference_date).slice(0, 10) : "";
@@ -239,7 +281,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     rejected: preFiltered.filter((r) => r.status === "rejected").length,
   }), [preFiltered]);
 
-  // Stage 2: status + free-text search
   const filtered = useMemo(() => {
     return preFiltered.filter((r) => {
       const matchStatus = statusFilter === "all" || r.status === statusFilter;
@@ -262,7 +303,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     });
   }, [preFiltered, statusFilter, search]);
 
-  // ── Pagination slice ────────────────────────────────────────────
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(Math.max(1, page), totalPages);
   const startIdx = (safePage - 1) * pageSize;
@@ -273,13 +313,11 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   function goToPage(p) {
     const target = Math.min(Math.max(1, p), totalPages);
     setPage(target);
-    // scroll the card back to top so the header/filters are visible
     requestAnimationFrame(() => {
       cardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
 
-  // ── Quick date presets ─────────────────────────────────────────
   function applyDatePreset(v) {
     setDatePreset(v);
     const today = todayYMD();
@@ -311,7 +349,13 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     setDatePreset("");
   }
 
-  // ✅ FULL PAGE DETAIL VIEW
+  // Rollback filters
+  const rollYears = [...new Set(rollbackData.map((r) => String(r.month).slice(0, 4)))].sort().reverse();
+  const rollRows = rollbackData
+    .filter((r) => rollYear === "all" || String(r.month).startsWith(rollYear))
+    .filter((r) => !rollHideEmpty || Number(r.equity_added || 0) !== 0 || Number(r.approved || 0) !== 0 || Number(r.discrepancy || 0) !== 0);
+  if (rollNewestFirst) rollRows.reverse();
+
   if (openId) {
     return (
       <div className="tk-card" style={{ maxWidth: 1000, margin: "0 auto", padding: "24px" }}>
@@ -520,9 +564,102 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     );
   }
 
-  // ── LIST VIEW ───────────────────────────────────────────────────
   return (
     <div className="tk-card" ref={cardRef}>
+      {/* ── NEW: Monthly Rollback (Staff Portal) ── */}
+      <div style={{ marginBottom: 24, border: "1px solid #a7f3d0", borderRadius: 10, overflow: "hidden" }}>
+        <div style={{ background: "#ecfdf5", padding: "12px 16px", borderBottom: "1px solid #a7f3d0" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700, color: "#047857" }}>
+            <span style={{ fontSize: 18 }}>♻️</span> MONTHLY ROLLBACK
+          </div>
+          <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>Balance at end of each month</div>
+        </div>
+
+        <div style={{ padding: 16 }}>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", marginBottom: 12, fontSize: 12 }}>
+            <select
+              className="tk-input"
+              value={rollYear}
+              onChange={(e) => setRollYear(e.target.value)}
+              style={{ width: 110, padding: "4px 8px", fontSize: 12, height: "auto" }}
+            >
+              <option value="all">All years</option>
+              {rollYears.map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+              <input type="checkbox" checked={rollHideEmpty} onChange={(e) => setRollHideEmpty(e.target.checked)} />
+              Hide months with no activity
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+              <input type="checkbox" checked={rollNewestFirst} onChange={(e) => setRollNewestFirst(e.target.checked)} />
+              Newest first
+            </label>
+          </div>
+
+          {rollRows.length === 0 ? (
+            <div style={{ fontSize: 12, color: "#9ca3af", padding: "8px 0" }}>No monthly data available.</div>
+          ) : (
+            <div style={{ maxHeight: 340, overflowY: "auto", overflowX: "auto", border: "1px solid #eef2f7", borderRadius: 6 }}>
+              <table style={{ width: "100%", minWidth: 980, borderCollapse: "collapse", fontSize: 12 }}>
+                <thead>
+                  <tr style={{ position: "sticky", top: 0, background: "#f8fafc", zIndex: 1 }}>
+                    <th style={{ textAlign: "left", padding: "6px 10px", color: "#64748b", fontWeight: 600 }}>Month</th>
+                    <th style={{ textAlign: "right", padding: "6px 10px", color: "#4338ca", fontWeight: 600 }}>Equity added</th>
+                    <th style={{ textAlign: "right", padding: "6px 10px", color: "#0ea5e9", fontWeight: 600 }}>Roll Over Balance</th>
+                    <th style={{ textAlign: "right", padding: "6px 10px", color: "#0284c7", fontWeight: 600 }}>Actual Balance</th>
+                    <th style={{ textAlign: "right", padding: "6px 10px", color: "#16a34a", fontWeight: 600 }}>Approval</th>
+                    <th style={{ textAlign: "right", padding: "6px 10px", color: "#b45309", fontWeight: 600 }}>Current Balance</th>
+                    <th style={{ textAlign: "right", padding: "6px 10px", color: "#7c3aed", fontWeight: 600 }}>Available Cash</th>
+                    <th style={{ textAlign: "right", padding: "6px 10px", color: "#e11d48", fontWeight: 600 }}>Discrepancy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rollRows.map((row) => {
+                    const eqAdded = Number(row.equity_added || 0);
+                    const rollOver = Number(row.roll_over_balance || 0);
+                    const actual = Number(row.actual_balance || 0);
+                    const approval = Number(row.approved || 0);
+                    const current = Number(row.current_balance || 0);
+                    const avail = Number(row.available_cash || current);
+                    const disc = Number(row.discrepancy || 0);
+
+                    return (
+                      <tr key={row.month} style={{ borderTop: "1px solid #eef2f7" }}>
+                        <td style={{ padding: "6px 10px", color: "#334155", fontWeight: 500 }}>{fmtMonthLabel(row.month)}</td>
+                        <td style={{ padding: "6px 10px", textAlign: "right", color: eqAdded ? "#0f172a" : "#cbd5e1" }}>{fmtMoney(eqAdded)}</td>
+                        <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569" }}>{fmtMoney(rollOver)}</td>
+                        <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, color: actual < 0 ? "#e11d48" : "#0f172a" }}>{fmtMoney(actual)}</td>
+                        <td style={{ padding: "6px 10px", textAlign: "right", color: approval ? "#0f172a" : "#cbd5e1" }}>{fmtMoney(approval)}</td>
+                        <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: current < 0 ? "#e11d48" : "#065f46" }}>{fmtMoney(current)}</td>
+                        
+                        {/* ✅ NEW: Editable Available Cash */}
+                        <td style={{ padding: "4px 10px", textAlign: "right", color: avail < 0 ? "#e11d48" : "#065f46" }}>
+                          {isAdmin ? (
+                            <input
+                              type="number"
+                              step="0.01"
+                              defaultValue={avail}
+                              onBlur={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (!isNaN(val) && val !== avail) handleCashSave(row.month, val);
+                              }}
+                              style={{ width: 110, padding: "4px 8px", textAlign: "right", border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 12 }}
+                            />
+                          ) : (
+                            fmtMoney(avail)
+                          )}
+                        </td>
+                        <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, color: disc !== 0 ? "#e11d48" : "#94a3b8" }}>{fmtMoney(disc)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Row 1 — status tabs + search */}
       <div className="tk-toolbar" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 10 }}>
         <div className="tk-filter-group" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -549,7 +686,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
         />
       </div>
 
-      {/* Row 2 — department + date filters */}
       <div
         style={{
           display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center",
@@ -634,7 +770,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
         )}
       </div>
 
-      {/* Result summary */}
       {!loading && rows.length > 0 && (
         <div style={{ fontSize: 12.5, color: "#667085", marginBottom: 8 }}>
           {filtered.length === 0 ? (
@@ -737,27 +872,19 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
             </table>
           </div>
 
-          {/* ✅ PAGINATION BAR */}
           <div
             style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: 12,
-              marginTop: 16,
-              paddingTop: 14,
+              display: "flex", justifyContent: "space-between", alignItems: "center",
+              flexWrap: "wrap", gap: 12, marginTop: 16, paddingTop: 14,
               borderTop: "1px solid #e2e8f0",
             }}
           >
-            {/* Left: summary */}
             <div style={{ fontSize: 13, color: "#475569" }}>
               Page <b>{safePage}</b> of <b>{totalPages}</b>
               <span style={{ color: "#94a3b8" }}> · </span>
               Showing <b>{startIdx + 1}</b>–<b>{endIdx}</b> of <b>{filtered.length}</b>
             </div>
 
-            {/* Middle: page nav */}
             <div style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>
               <button
                 type="button"
@@ -816,7 +943,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
               </button>
             </div>
 
-            {/* Right: page size */}
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "#475569" }}>
               <span>Rows per page:</span>
               <select

@@ -39,9 +39,7 @@ const MAX_FILES = 5;
 const MAX_FILE_MB = 10;
 const SEARCH_LIMIT = 20;
 
-// ── helpers ────────────────────────────────────────────────────────
 function todayISO() {
-  // local YYYY-MM-DD (avoids UTC off-by-one)
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -60,7 +58,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
   const [description, setDescription] = useState("");
   const [remarks, setRemarks] = useState("");
 
-  // Reference Date: default = today, fully editable
   const [referenceDate, setReferenceDate] = useState(todayISO());
   const [referenceDateTouched, setReferenceDateTouched] = useState(false);
 
@@ -114,7 +111,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
     return filtered.slice(0, SEARCH_LIMIT);
   }, [isPayroll, employees, employeeEntries, debouncedSearch]);
 
-  // ── Actions ────────────────────────────────────────────────────
   function pickDepartment(d) {
     setDepartment(d);
     setCategory("");
@@ -127,7 +123,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
     setAmount("");
     setPayrollMode("employees");
     setMsg({ text: "", ok: true });
-    // If user hasn't manually changed the reference date, keep it as today
     if (!referenceDateTouched) setReferenceDate(todayISO());
   }
 
@@ -253,7 +248,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
     fd.append("description", description.trim());
     fd.append("remarks", remarks.trim());
 
-    // Reference date: always send (defaults to today if user never touched it)
     fd.append("reference_date", referenceDate || todayISO());
 
     if (needsAmount) fd.append("amount", String(parseFloat(amount)));
@@ -306,7 +300,7 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
       setPurpose("");
       setDescription("");
       setRemarks("");
-      setReferenceDate(todayISO()); // reset to today
+      setReferenceDate(todayISO());
       setReferenceDateTouched(false);
       setAmount("");
       setFiles([]);
@@ -330,7 +324,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
       )}
 
       <form onSubmit={handleSubmit}>
-        {/* Department — 5 columns × 2 rows (9 departments) */}
         <div className="tk-form-group full" style={{ marginBottom: 16 }}>
           <label className="tk-label">Department (Business Unit) *</label>
           <div
@@ -354,7 +347,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           </div>
         </div>
 
-        {/* Payroll toggle */}
         {isPayroll && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Payroll Type *</label>
@@ -386,7 +378,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           </div>
         )}
 
-        {/* Category */}
         {department && !isPayroll && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Category *</label>
@@ -410,7 +401,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           </div>
         )}
 
-        {/* Route To */}
         {department && !isPayroll && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Route To *</label>
@@ -447,7 +437,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           </div>
         )}
 
-        {/* Reference Date — defaults to today, editable */}
         {department && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Reference Date</label>
@@ -477,7 +466,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           </div>
         )}
 
-        {/* Amount */}
         {needsAmount && department && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Amount (₹) *</label>
@@ -496,7 +484,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           </div>
         )}
 
-        {/* Payroll employees */}
         {isPayroll && payrollMode === "employees" && (
           <div className="tk-form-group full" style={{ marginBottom: 16 }}>
             <label className="tk-label">Search & Add Employees *</label>
@@ -623,7 +610,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           </div>
         )}
 
-        {/* Purpose */}
         <div className="tk-form-group full" style={{ marginBottom: 16 }}>
           <label className="tk-label">Purpose (Subject) *</label>
           <input
@@ -639,7 +625,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           />
         </div>
 
-        {/* Description */}
         <div className="tk-form-group full" style={{ marginBottom: 16 }}>
           <label className="tk-label">Description *</label>
           <textarea
@@ -651,7 +636,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           />
         </div>
 
-        {/* Remarks */}
         <div className="tk-form-group full" style={{ marginBottom: 16 }}>
           <label className="tk-label">Remarks</label>
           <textarea
@@ -663,7 +647,6 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           />
         </div>
 
-        {/* Attachments */}
         <div className="tk-form-group full" style={{ marginBottom: 16 }}>
           <label className="tk-label">Attachments (optional)</label>
           <div className="tk-dropzone">
