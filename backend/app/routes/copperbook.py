@@ -5,6 +5,7 @@ import traceback
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import requests
+from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 
 from flask import Blueprint, request, jsonify, Response, current_app
@@ -14,7 +15,7 @@ from app import db
 from app.models import User, Notification
 from app.models_copperbook import (
     CopperBookRequest, CopperBookAssignee, CopperBookAttachment, CopperBookEmployeeEntry,
-    CopperBookMonthlyCash,
+    CopperBookMonthlyCash, CopperBookPersonalAmount,
 )
 from app.email_templates import send_branded_email
 
@@ -278,7 +279,7 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         return False, str(e)
 
 # ============================================================================
-# ✅ NEW: Monthly Rollback Calculation & Sync endpoints
+# Monthly Rollback Calculation & Sync endpoints
 # ============================================================================
 def _is_capital_equity(r):
     cat = (r.category or "").strip().lower()
@@ -365,6 +366,7 @@ def _monthly_rollback_staff():
             "cumulative_approved": round(running_approved, 2),
             "current_balance":     current_balance,
             "available_cash":      available_cash,
+            "cash_is_manual":      month_str in cash_overrides,
             "discrepancy":         discrepancy,
         })
 
@@ -421,6 +423,229 @@ def update_monthly_cash():
             return jsonify({"message": "Saved locally, but failed to sync to Billing Portal.", "warning": str(e)}), 200
 
     return jsonify({"message": "Cash updated", "month": month, "available_cash": amount}), 200
+
+# ============================================================================
+# Personal Amount endpoints (LEDGER logic — same as Billing Portal ledger)
+#   Total   = Outstanding (last balance of this person) + New Amount
+#   Balance = Total - Paid
+#   New Amount and Paid are OPTIONAL (blank = 0) but at least one must be > 0
+# ============================================================================
+PERSONAL_PAYMENT_TYPES = ("UPI", "Cash", "Card", "Cheque", "NEFT", "Bank", "Others")
+
+def _pa_total(p):
+    return float(p.total_amount) if p.total_amount is not None else float(p.amount or 0)
+
+def _pa_paid(p):
+    return float(p.paid or 0)
+
+def _pa_balance(p):
+    return round(_pa_total(p) - _pa_paid(p), 2)
+
+def _pa_by_person(name):
+    return CopperBookPersonalAmount.query.filter(
+        func.lower(func.trim(CopperBookPersonalAmount.employee_name)) == (name or "").strip().lower()
+    )
+
+def _pa_outstanding(name):
+    last = _pa_by_person(name).order_by(CopperBookPersonalAmount.id.desc()).first()
+    return _pa_balance(last) if last else 0.0
+
+def _pa_num(raw):
+    """Blank / None -> 0.0 ; invalid -> raises ValueError."""
+    if raw is None:
+        return 0.0
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if raw == "":
+            return 0.0
+    return float(raw)
+
+def _serialize_personal_amount(p):
+    new_amt = float(p.amount or 0)
+    paid = _pa_paid(p)
+    if new_amt > 0 and paid > 0:
+        particulars = "Amount & Payment"
+    elif new_amt > 0:
+        particulars = "Amount"
+    elif paid > 0:
+        particulars = "Payment"
+    else:
+        particulars = "—"
+    return {
+        "id": p.id,
+        "employee_name": p.employee_name,
+        "department": p.department,
+        "date": p.entry_date.isoformat() if p.entry_date else None,
+        "amount": new_amt,              # kept for backward compatibility
+        "new_amount": new_amt,
+        "total_amount": round(_pa_total(p), 2),
+        "paid": paid,
+        "balance": _pa_balance(p),
+        "debit": new_amt,
+        "credit": paid,
+        "particulars": particulars,
+        "payment_type": p.payment_type,
+        "remarks": p.remarks,
+        "created_by_id": p.created_by_id,
+        "created_at": p.created_at.isoformat() if p.created_at else None,
+    }
+
+@copperbook_bp.route("/departments", methods=["GET", "OPTIONS"])
+@jwt_required()
+def list_departments():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    return jsonify({"departments": list(DEPARTMENTS)}), 200
+
+@copperbook_bp.route("/personal-amount/summary", methods=["GET", "OPTIONS"])
+@jwt_required()
+def personal_amount_summary():
+    """One row per employee: how many entries, total given, total paid, outstanding."""
+    if request.method == "OPTIONS":
+        return ("", 204)
+
+    rows = (CopperBookPersonalAmount.query
+            .order_by(CopperBookPersonalAmount.id.asc())
+            .all())
+
+    people = {}
+    for p in rows:
+        display = (p.employee_name or "").strip()
+        if not display:
+            continue
+        key = display.lower()
+        d = people.setdefault(key, {
+            "employee_name": display,
+            "department": p.department,
+            "entries": 0,
+            "total_given": 0.0,
+            "total_paid": 0.0,
+            "outstanding": 0.0,
+            "last_date": None,
+            "_last_id": 0,
+        })
+        d["entries"] += 1
+        d["total_given"] += float(p.amount or 0)
+        d["total_paid"] += _pa_paid(p)
+        # rows are ordered by id asc, so the last one seen is the latest
+        d["employee_name"] = display
+        d["department"] = p.department
+        d["outstanding"] = _pa_balance(p)
+        d["last_date"] = p.entry_date.isoformat() if p.entry_date else d["last_date"]
+        d["_last_id"] = p.id
+
+    out = []
+    for d in people.values():
+        d["total_given"] = round(d["total_given"], 2)
+        d["total_paid"] = round(d["total_paid"], 2)
+        out.append(d)
+
+    # most recently active first
+    out.sort(key=lambda x: x["_last_id"], reverse=True)
+    for d in out:
+        d.pop("_last_id", None)
+
+    return jsonify({"employees": out, "count": len(out)}), 200
+
+@copperbook_bp.route("/personal-amount/history", methods=["GET", "OPTIONS"])
+@jwt_required()
+def personal_amount_history():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    name = (request.args.get("customer") or "").strip()
+    if not name:
+        return jsonify({"history": [], "outstanding": 0}), 200
+    rows = _pa_by_person(name).order_by(CopperBookPersonalAmount.id.asc()).all()
+    history = [_serialize_personal_amount(r) for r in rows]
+    outstanding = history[-1]["balance"] if history else 0.0
+    return jsonify({"history": history, "outstanding": outstanding}), 200
+
+@copperbook_bp.route("/personal-amount", methods=["POST", "OPTIONS"])
+@jwt_required()
+def create_personal_amount():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    try:
+        uid = int(get_jwt_identity())
+        if not User.query.get(uid):
+            return jsonify({"error": "User not found"}), 404
+
+        data = request.get_json(silent=True) or {}
+        name = (data.get("employee_name") or "").strip()
+        dept = (data.get("department") or "").strip()
+        dept = DEPARTMENT_ALIASES.get(dept, dept)
+        payment_type = (data.get("payment_type") or "").strip()
+        remarks = (data.get("remarks") or "").strip()
+        date_raw = (data.get("date") or "").strip()
+
+        if not name:
+            return jsonify({"error": "Employee name is required."}), 400
+        if dept not in DEPARTMENTS:
+            return jsonify({"error": "Invalid department."}), 400
+        try:
+            entry_date = datetime.strptime(date_raw, "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"error": "Invalid date (expected YYYY-MM-DD)."}), 400
+
+        # New amount & paid are OPTIONAL: blank -> 0
+        try:
+            new_amount = _pa_num(data.get("new_amount"))
+            paid = _pa_num(data.get("paid"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "New amount and paid must be valid numbers."}), 400
+        if new_amount < 0 or paid < 0:
+            return jsonify({"error": "Amounts cannot be negative."}), 400
+        if new_amount == 0 and paid == 0:
+            return jsonify({"error": "Enter a new amount, a paid amount, or both."}), 400
+
+        # Payment type is only needed when something was paid
+        if paid > 0 and not payment_type:
+            return jsonify({"error": "Payment type is required when a paid amount is entered."}), 400
+        if len(payment_type) > 50:
+            return jsonify({"error": "Payment type is too long."}), 400
+        if not remarks:
+            return jsonify({"error": "Remarks are required."}), 400
+
+        # Server calculates the ledger — never trusts the browser
+        outstanding = _pa_outstanding(name)
+        total = round(outstanding + new_amount, 2)
+        if total <= 0:
+            return jsonify({"error": "Total amount must be greater than 0."}), 400
+        if paid > total + 0.005:
+            return jsonify({"error": f"Paid (₹{paid:,.2f}) cannot be more than Total (₹{total:,.2f})."}), 400
+
+        entry = CopperBookPersonalAmount(
+            employee_name=name,
+            amount=new_amount,
+            total_amount=total,
+            paid=paid,
+            payment_type=payment_type or None,
+            entry_date=entry_date,
+            department=dept,
+            remarks=remarks,
+            created_by_id=uid,
+        )
+        db.session.add(entry)
+        db.session.commit()
+
+        return jsonify({
+            "message": "Ledger entry saved.",
+            "entry": _serialize_personal_amount(entry),
+        }), 201
+    except Exception as e:
+        db.session.rollback()
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
+@copperbook_bp.route("/personal-amount", methods=["GET", "OPTIONS"])
+@jwt_required()
+def list_personal_amounts():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    rows = (CopperBookPersonalAmount.query
+            .order_by(CopperBookPersonalAmount.id.desc())
+            .all())
+    return jsonify({"entries": [_serialize_personal_amount(p) for p in rows]}), 200
 # ============================================================================
 
 @copperbook_bp.route("/config-check", methods=["GET", "OPTIONS"])

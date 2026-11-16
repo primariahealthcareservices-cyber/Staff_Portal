@@ -23,6 +23,11 @@ const ENTRY_STATUS_COLOR = {
   rejected: { bg: "#fee2e2", fg: "#991b1b" },
 };
 
+const FALLBACK_DEPARTMENTS = [
+  "Office Administration", "CareDx", "MedTech", "IT Development",
+  "IT Sales", "PCM", "Everglades (Pharmacy)", "Corporate Management", "Dental",
+];
+
 function authHeaders() {
   const token = localStorage.getItem("token");
   return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
@@ -118,6 +123,681 @@ function buildPageNumbers(current, total) {
   return out;
 }
 
+/* ─────────────────────── Available Cash Cell ─────────────────────── */
+function CashCell({ row, canEdit, saving, onSave }) {
+  const current = Number(row.current_balance || 0);
+  const isManual = Boolean(row.cash_is_manual);
+  const shown = Number(row.available_cash ?? current);
+
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState("");
+
+  const startEdit = () => {
+    setVal(String(shown));
+    setEditing(true);
+  };
+  const cancel = () => setEditing(false);
+
+  const save = async () => {
+    const trimmed = String(val).trim();
+    const n = Number(trimmed);
+    if (trimmed === "" || !Number.isFinite(n)) {
+      alert("Please enter a valid amount.");
+      return;
+    }
+    const ok = await onSave(row.month, n);
+    if (ok) setEditing(false);
+  };
+
+  const smallBtn = {
+    padding: "3px 8px", fontSize: 11, borderRadius: 4, cursor: "pointer",
+    border: "1px solid #cbd5e1", background: "#fff", color: "#334155",
+  };
+
+  if (!canEdit) {
+    return <span style={{ color: shown < 0 ? "#e11d48" : "#065f46" }}>{fmtMoney(shown)}</span>;
+  }
+
+  if (editing) {
+    return (
+      <div style={{ display: "inline-flex", gap: 4, alignItems: "center", justifyContent: "flex-end" }}>
+        <input
+          type="number"
+          step="0.01"
+          autoFocus
+          value={val}
+          disabled={saving}
+          onChange={(e) => setVal(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") save();
+            if (e.key === "Escape") cancel();
+          }}
+          style={{ width: 120, padding: "4px 8px", textAlign: "right", border: "1px solid #2563eb", borderRadius: 4, fontSize: 12 }}
+        />
+        <button
+          type="button"
+          onClick={save}
+          disabled={saving}
+          style={{ ...smallBtn, background: "#16a34a", borderColor: "#16a34a", color: "#fff", fontWeight: 600 }}
+        >
+          {saving ? "Saving…" : "💾 Save"}
+        </button>
+        <button type="button" onClick={cancel} disabled={saving} style={smallBtn}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "inline-flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }}>
+      <span style={{ color: shown < 0 ? "#e11d48" : isManual ? "#065f46" : "#94a3b8" }}>
+        {fmtMoney(shown)}
+      </span>
+      {isManual ? (
+        <span title="Saved manually" style={{ fontSize: 10, color: "#16a34a", fontWeight: 700 }}>✓ saved</span>
+      ) : (
+        <span title="Not entered yet — showing Current Balance" style={{ fontSize: 10, color: "#94a3b8" }}>auto</span>
+      )}
+      <button type="button" onClick={startEdit} style={smallBtn}>
+        {isManual ? "✏️ Edit" : "Set"}
+      </button>
+    </div>
+  );
+}
+
+/* ─────────────────────── Searchable Select ─────────────────────── */
+function SearchableSelect({ options, value, onChange, placeholder = "Search…", inputStyle }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [hi, setHi] = useState(0);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    const onDoc = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false);
+        setQ("");
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, []);
+
+  const filtered = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return s ? options.filter((o) => o.toLowerCase().includes(s)) : options;
+  }, [options, q]);
+
+  const pick = (o) => {
+    if (o === undefined) return;
+    onChange(o);
+    setOpen(false);
+    setQ("");
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setOpen(true);
+      setHi((h) => Math.min(h + 1, Math.max(filtered.length - 1, 0)));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHi((h) => Math.max(h - 1, 0));
+    } else if (e.key === "Enter") {
+      e.preventDefault(); // don't submit the form
+      if (open) pick(filtered[hi]);
+      else setOpen(true);
+    } else if (e.key === "Escape") {
+      setOpen(false);
+      setQ("");
+    }
+  };
+
+  return (
+    <div ref={wrapRef} style={{ position: "relative" }}>
+      <input
+        type="text"
+        style={inputStyle}
+        placeholder={placeholder}
+        value={open ? q : value}
+        onFocus={() => { setOpen(true); setHi(0); }}
+        onChange={(e) => { setQ(e.target.value); setHi(0); setOpen(true); }}
+        onKeyDown={onKeyDown}
+        autoComplete="off"
+      />
+      <span style={{ position: "absolute", right: 10, top: 9, fontSize: 11, color: "#94a3b8", pointerEvents: "none" }}>▼</span>
+      {open && (
+        <div style={{
+          position: "absolute", top: "100%", left: 0, right: 0, zIndex: 20, marginTop: 2,
+          background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6,
+          maxHeight: 200, overflowY: "auto", boxShadow: "0 8px 20px rgba(0,0,0,0.12)",
+        }}>
+          {filtered.length === 0 ? (
+            <div style={{ padding: "8px 10px", fontSize: 13, color: "#94a3b8" }}>No match</div>
+          ) : filtered.map((o, i) => (
+            <div
+              key={o}
+              onMouseDown={(e) => { e.preventDefault(); pick(o); }}
+              onMouseEnter={() => setHi(i)}
+              style={{
+                padding: "8px 10px", fontSize: 13, cursor: "pointer",
+                background: i === hi ? "#eff6ff" : o === value ? "#f5f3ff" : "#fff",
+                fontWeight: o === value ? 600 : 400,
+              }}
+            >
+              {o}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─────────────────────── Personal Amount Modal ───────────────────────
+   Step 1 (list) : every employee who has taken an amount + search
+   Step 2 (form) : ledger form (click a name, or "New Employee Entry")
+   Ledger logic  : Total = Outstanding + New Amount     Balance = Total − Paid
+   New Amount and Paid are OPTIONAL (blank = 0).
+   Exported so CopperBookForm.jsx can reuse it.                              */
+const PERSONAL_PAYMENT_TYPES = ["UPI", "Cash", "Card", "Cheque", "NEFT", "Bank", "Others"];
+
+const lgInput = {
+  width: "100%", padding: "8px 10px", fontSize: 14, boxSizing: "border-box",
+  border: "1px solid #cbd5e1", borderRadius: 6, outline: "none", background: "#fff",
+};
+const lgReadonly = { ...lgInput, background: "#f3f4f6", color: "#334155" };
+const lgLabel = { display: "block", fontSize: 12.5, fontWeight: 600, color: "#475569", marginBottom: 4 };
+const lgTh = {
+  textAlign: "left", padding: "6px 8px", fontSize: 12, color: "#475569",
+  fontWeight: 700, background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", whiteSpace: "nowrap",
+};
+const Req = () => <span style={{ color: "red" }}> *</span>;
+const Opt = () => <span style={{ color: "#94a3b8", fontWeight: 400 }}> (optional)</span>;
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+export function PersonalAmountModal({ open, onClose, onSaved }) {
+  const [view, setView] = useState("list"); // "list" | "form"
+
+  // ── list state ──
+  const [summary, setSummary] = useState([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [listErr, setListErr] = useState("");
+  const [listSearch, setListSearch] = useState("");
+
+  // ── form state ──
+  const [departments, setDepartments] = useState(FALLBACK_DEPARTMENTS);
+  const [employeeName, setEmployeeName] = useState("");
+  const [department, setDepartment] = useState("");
+  const [entryDate, setEntryDate] = useState(todayYMD());
+  const [newAmount, setNewAmount] = useState("");
+  const [paid, setPaid] = useState("");
+  const [paymentType, setPaymentType] = useState("");
+  const [customPaymentType, setCustomPaymentType] = useState("");
+  const [remarks, setRemarks] = useState("");
+
+  const [history, setHistory] = useState([]);
+  const [outstanding, setOutstanding] = useState(0);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const [ok, setOk] = useState("");
+
+  const resetForm = () => {
+    setEmployeeName(""); setDepartment(""); setEntryDate(todayYMD());
+    setNewAmount(""); setPaid(""); setPaymentType(""); setCustomPaymentType("");
+    setRemarks(""); setHistory([]); setOutstanding(0); setErr(""); setOk("");
+  };
+
+  // when modal opens → show the list, load departments
+  useEffect(() => {
+    if (!open) return;
+    setView("list");
+    setListSearch("");
+    resetForm();
+
+    fetch(`${API}/copperbook/departments`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.departments) && d.departments.length) setDepartments(d.departments);
+      })
+      .catch(() => {});
+  }, [open]);
+
+  // load the employee summary (on open and after every save)
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoadingList(true);
+    setListErr("");
+    fetch(`${API}/copperbook/personal-amount/summary`, { headers: authHeaders() })
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        return d;
+      })
+      .then((d) => { if (!cancelled) setSummary(d.employees || []); })
+      .catch((e) => { if (!cancelled) setListErr(e.message || "Could not load employees."); })
+      .finally(() => { if (!cancelled) setLoadingList(false); });
+    return () => { cancelled = true; };
+  }, [open, refreshKey]);
+
+  // ledger history for the selected employee (debounced)
+  useEffect(() => {
+    if (!open || view !== "form") return;
+    const name = employeeName.trim();
+    if (!name) { setHistory([]); setOutstanding(0); return; }
+
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      setLoadingHistory(true);
+      try {
+        const res = await fetch(
+          `${API}/copperbook/personal-amount/history?customer=${encodeURIComponent(name)}`,
+          { headers: authHeaders() }
+        );
+        const d = await res.json();
+        if (!cancelled && res.ok) {
+          setHistory(d.history || []);
+          setOutstanding(Number(d.outstanding || 0));
+        }
+      } catch { /* ignore */ }
+      finally { if (!cancelled) setLoadingHistory(false); }
+    }, 300);
+
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [open, view, employeeName, refreshKey]);
+
+  const filteredSummary = useMemo(() => {
+    const q = listSearch.trim().toLowerCase();
+    if (!q) return summary;
+    return summary.filter((s) =>
+      (s.employee_name || "").toLowerCase().includes(q) ||
+      (s.department || "").toLowerCase().includes(q)
+    );
+  }, [summary, listSearch]);
+
+  const totals = useMemo(() => ({
+    given: summary.reduce((a, s) => a + Number(s.total_given || 0), 0),
+    paid: summary.reduce((a, s) => a + Number(s.total_paid || 0), 0),
+    outstanding: summary.reduce((a, s) => a + Number(s.outstanding || 0), 0),
+  }), [summary]);
+
+  if (!open) return null;
+
+  const openForm = (emp) => {
+    resetForm();
+    if (emp) {
+      setEmployeeName(emp.employee_name || "");
+      setDepartment(emp.department || "");
+    }
+    setView("form");
+  };
+
+  const backToList = () => {
+    resetForm();
+    setView("list");
+  };
+
+  // ── ledger maths (same as Billing Portal) ──
+  const newAmt = parseFloat(newAmount) || 0;
+  const paidAmt = parseFloat(paid) || 0;
+  const totalAmount = round2(outstanding + newAmt);
+  const balance = round2(totalAmount - paidAmt);
+  const paymentRequired = paidAmt > 0;
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setErr(""); setOk("");
+
+    if (!employeeName.trim()) return setErr("Employee name is required.");
+    if (!department) return setErr("Select a department.");
+    if (!entryDate) return setErr("Date is required.");
+    if (newAmt < 0 || paidAmt < 0) return setErr("Amounts cannot be negative.");
+    if (newAmt === 0 && paidAmt === 0)
+      return setErr("Enter a New Amount, a Paid amount, or both.");
+    if (totalAmount <= 0) return setErr("Total amount must be greater than 0.");
+    if (paidAmt > totalAmount) return setErr("Paid cannot be more than the Total amount.");
+    if (paymentRequired && !paymentType) return setErr("Select a payment type for the paid amount.");
+    if (paymentType === "Others" && !customPaymentType.trim())
+      return setErr("Please enter the custom payment type.");
+    if (!remarks.trim()) return setErr("Remarks are required.");
+
+    setSaving(true);
+    try {
+      const res = await fetch(`${API}/copperbook/personal-amount`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          employee_name: employeeName.trim(),
+          department,
+          date: entryDate,
+          new_amount: newAmt,
+          paid: paidAmt,
+          payment_type: !paymentType
+            ? ""
+            : paymentType === "Others" ? customPaymentType.trim() : paymentType,
+          remarks: remarks.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Save failed (HTTP ${res.status})`);
+
+      setOk("Ledger entry saved.");
+      setNewAmount(""); setPaid(""); setPaymentType(""); setCustomPaymentType(""); setRemarks("");
+      setRefreshKey((k) => k + 1);   // reload history + outstanding + list
+      onSaved?.(data.entry);
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const purpleBtn = {
+    background: "#7c3aed", color: "#fff", border: "none", borderRadius: 8,
+    padding: "8px 14px", fontSize: 13, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
+  };
+
+  return (
+    <div
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      style={{
+        position: "fixed", inset: 0, background: "rgba(15,23,42,0.5)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        zIndex: 1000, padding: 20,
+      }}
+    >
+      <div style={{
+        background: "#fff", borderRadius: 12, padding: 24,
+        maxWidth: 820, width: "100%", maxHeight: "92vh", overflowY: "auto",
+        boxShadow: "0 20px 60px rgba(0,0,0,0.25)",
+      }}>
+        {/* ───────────── Header ───────────── */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16, gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            {view === "form" && (
+              <button
+                type="button" onClick={backToList}
+                style={{ background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: 6, padding: "4px 10px", fontSize: 13, cursor: "pointer", color: "#334155" }}
+              >
+                ← Back
+              </button>
+            )}
+            <h3 style={{ margin: 0, color: "#172033", fontSize: 18 }}>
+              {view === "list" ? "📒 Personal Amount — Employees" : "📒 Personal Amount — Ledger"}
+            </h3>
+          </div>
+          <button
+            type="button" onClick={onClose} aria-label="Close"
+            style={{ background: "none", border: "none", fontSize: 24, cursor: "pointer", color: "#64748b", lineHeight: 1 }}
+          >×</button>
+        </div>
+
+        {/* ───────────── LIST VIEW ───────────── */}
+        {view === "list" && (
+          <div>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
+              <input
+                type="text" style={{ ...lgInput, flex: 1, minWidth: 220 }}
+                placeholder="🔍 Search employee name or department…"
+                value={listSearch}
+                onChange={(e) => setListSearch(e.target.value)}
+                autoFocus
+              />
+              <button type="button" style={purpleBtn} onClick={() => openForm(null)}>
+                ＋ New Employee Entry
+              </button>
+            </div>
+
+            {summary.length > 0 && (
+              <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5, color: "#475569", marginBottom: 10 }}>
+                <span><b>{summary.length}</b> employee{summary.length > 1 ? "s" : ""}</span>
+                <span>Total given: <b>{fmtMoney(totals.given)}</b></span>
+                <span>Total paid: <b>{fmtMoney(totals.paid)}</b></span>
+                <span>Outstanding: <b style={{ color: "#b45309" }}>{fmtMoney(totals.outstanding)}</b></span>
+              </div>
+            )}
+
+            {loadingList ? (
+              <p style={{ fontSize: 13, color: "#94a3b8" }}>Loading employees…</p>
+            ) : listErr ? (
+              <div style={{ padding: "8px 12px", background: "#fef2f2", color: "#991b1b", border: "1px solid #fecaca", borderRadius: 6, fontSize: 13 }}>
+                {listErr}
+              </div>
+            ) : summary.length === 0 ? (
+              <div style={{ padding: 24, textAlign: "center", color: "#94a3b8", fontSize: 14 }}>
+                No one has taken a personal amount yet.<br />
+                Click <b>＋ New Employee Entry</b> to add the first one.
+              </div>
+            ) : filteredSummary.length === 0 ? (
+              <div style={{ padding: 24, textAlign: "center", color: "#94a3b8", fontSize: 14 }}>
+                No employees match “{listSearch}”.
+              </div>
+            ) : (
+              <div style={{ maxHeight: "55vh", overflow: "auto", border: "1px solid #e5e7eb", borderRadius: 6 }}>
+                <table style={{ width: "100%", minWidth: 680, borderCollapse: "collapse", fontSize: 13 }}>
+                  <thead style={{ position: "sticky", top: 0 }}>
+                    <tr>
+                      <th style={lgTh}>#</th>
+                      <th style={lgTh}>Employee</th>
+                      <th style={lgTh}>Department</th>
+                      <th style={{ ...lgTh, textAlign: "center" }}>Entries</th>
+                      <th style={{ ...lgTh, textAlign: "right" }}>Total Given (₹)</th>
+                      <th style={{ ...lgTh, textAlign: "right" }}>Total Paid (₹)</th>
+                      <th style={{ ...lgTh, textAlign: "right" }}>Outstanding (₹)</th>
+                      <th style={lgTh}>Last Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredSummary.map((s, i) => (
+                      <tr
+                        key={s.employee_name}
+                        onClick={() => openForm(s)}
+                        style={{ borderTop: "1px solid #f3f4f6", cursor: "pointer" }}
+                        onMouseEnter={(e) => (e.currentTarget.style.background = "#f5f3ff")}
+                        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                        title="Click to open the ledger form"
+                      >
+                        <td style={{ padding: "8px", color: "#94a3b8" }}>{i + 1}</td>
+                        <td style={{ padding: "8px", fontWeight: 600, color: "#6d28d9" }}>{s.employee_name}</td>
+                        <td style={{ padding: "8px", color: "#475569" }}>{s.department || "—"}</td>
+                        <td style={{ padding: "8px", textAlign: "center" }}>{s.entries}</td>
+                        <td style={{ padding: "8px", textAlign: "right" }}>{fmtMoney(s.total_given)}</td>
+                        <td style={{ padding: "8px", textAlign: "right" }}>{fmtMoney(s.total_paid)}</td>
+                        <td style={{ padding: "8px", textAlign: "right", fontWeight: 700, color: s.outstanding > 0 ? "#b45309" : "#065f46" }}>
+                          {fmtMoney(s.outstanding)}
+                        </td>
+                        <td style={{ padding: "8px", color: "#64748b" }}>{fmtDate(s.last_date)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}>
+              <button type="button" className="tk-btn tk-btn-secondary" onClick={onClose}>Close</button>
+            </div>
+          </div>
+        )}
+
+        {/* ───────────── FORM VIEW ───────────── */}
+        {view === "form" && (
+          <form onSubmit={submit}>
+            {/* Employee + Department */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+              <div>
+                <label style={lgLabel}>Employee Name<Req /></label>
+                <input
+                  type="text" list="cb-pa-names" style={lgInput}
+                  placeholder="Enter / search employee name"
+                  value={employeeName}
+                  onChange={(e) => setEmployeeName(e.target.value)}
+                  autoComplete="off"
+                />
+                <datalist id="cb-pa-names">
+                  {summary.map((s) => <option key={s.employee_name} value={s.employee_name} />)}
+                </datalist>
+              </div>
+              <div>
+                <label style={lgLabel}>Department<Req /></label>
+                <select style={lgInput} value={department} onChange={(e) => setDepartment(e.target.value)}>
+                  <option value="">Select department</option>
+                  {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
+              </div>
+            </div>
+
+            {/* Outstanding + history */}
+            {employeeName.trim() && (
+              <div style={{ marginBottom: 12 }}>
+                <p style={{ fontSize: 13.5, color: "#6b7280", margin: "0 0 6px" }}>
+                  Outstanding Balance: <strong style={{ color: outstanding > 0 ? "#b45309" : "#334155" }}>{fmtMoney(outstanding)}</strong>
+                </p>
+                {loadingHistory ? (
+                  <p style={{ fontSize: 12.5, color: "#94a3b8", margin: 0 }}>Loading history…</p>
+                ) : history.length > 0 ? (
+                  <div style={{ maxHeight: 200, overflow: "auto", border: "1px solid #e5e7eb", borderRadius: 6 }}>
+                    <table style={{ width: "100%", minWidth: 560, borderCollapse: "collapse", fontSize: 12.5 }}>
+                      <thead style={{ position: "sticky", top: 0 }}>
+                        <tr>
+                          <th style={lgTh}>Date</th>
+                          <th style={lgTh}>Particulars</th>
+                          <th style={lgTh}>Payment</th>
+                          <th style={{ ...lgTh, textAlign: "right" }}>Debit (₹)</th>
+                          <th style={{ ...lgTh, textAlign: "right" }}>Credit (₹)</th>
+                          <th style={{ ...lgTh, textAlign: "right" }}>Balance (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {history.map((h) => (
+                          <tr key={h.id} style={{ borderTop: "1px solid #f3f4f6" }}>
+                            <td style={{ padding: "5px 8px", color: "#64748b" }}>{fmtDate(h.date)}</td>
+                            <td style={{ padding: "5px 8px" }}>{h.particulars}</td>
+                            <td style={{ padding: "5px 8px", color: "#64748b" }}>{h.payment_type || "—"}</td>
+                            <td style={{ padding: "5px 8px", textAlign: "right" }}>{h.debit > 0 ? fmtMoney(h.debit) : "—"}</td>
+                            <td style={{ padding: "5px 8px", textAlign: "right" }}>{h.credit > 0 ? fmtMoney(h.credit) : "—"}</td>
+                            <td style={{ padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>{fmtMoney(h.balance)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p style={{ fontSize: 12.5, color: "#9ca3af", margin: 0 }}>No previous transactions.</p>
+                )}
+              </div>
+            )}
+
+            {/* New amount / Paid / Payment type (searchable) */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 12 }}>
+              <div>
+                <label style={lgLabel}>New Amount to Add (₹)<Opt /></label>
+                <input
+                  type="number" step="0.01" min="0" style={{ ...lgInput, textAlign: "right" }}
+                  placeholder="0.00" value={newAmount}
+                  onChange={(e) => setNewAmount(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={lgLabel}>Paid (₹)<Opt /></label>
+                <input
+                  type="number" step="0.01" min="0" style={{ ...lgInput, textAlign: "right" }}
+                  placeholder="0.00" value={paid}
+                  onChange={(e) => setPaid(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={lgLabel}>
+                  Payment Type{paymentRequired ? <Req /> : <Opt />}
+                </label>
+                <SearchableSelect
+                  options={PERSONAL_PAYMENT_TYPES}
+                  value={paymentType}
+                  onChange={setPaymentType}
+                  placeholder="Search payment type…"
+                  inputStyle={lgInput}
+                />
+                {paymentType === "Others" && (
+                  <input
+                    type="text" style={{ ...lgInput, marginTop: 6 }}
+                    placeholder="Enter custom payment type"
+                    value={customPaymentType}
+                    onChange={(e) => setCustomPaymentType(e.target.value)}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Auto-calculated */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+              <div>
+                <label style={lgLabel}>Total Amount (auto-calculated)</label>
+                <input type="text" disabled style={lgReadonly} value={fmtMoney(totalAmount)} />
+              </div>
+              <div>
+                <label style={lgLabel}>Balance (auto-calculated)</label>
+                <input
+                  type="text" disabled
+                  style={{ ...lgReadonly, color: balance > 0 ? "#b45309" : "#065f46", fontWeight: 700 }}
+                  value={fmtMoney(balance)}
+                />
+              </div>
+            </div>
+
+            {/* Date + Remarks */}
+            <div style={{ marginBottom: 12 }}>
+              <label style={lgLabel}>Date<Req /></label>
+              <input type="date" style={lgInput} value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <label style={lgLabel}>Remarks<Req /></label>
+              <textarea
+                rows={2} style={{ ...lgInput, resize: "vertical", fontFamily: "inherit" }}
+                placeholder="Remarks (required)" value={remarks}
+                onChange={(e) => setRemarks(e.target.value)}
+              />
+            </div>
+
+            <div style={{ background: "#f0f9ff", padding: 8, borderRadius: 4, marginBottom: 12 }}>
+              <p style={{ fontSize: 12.5, margin: 0 }}>
+                <strong>Note:</strong> “New Amount” and “Paid” are optional — fill one or both.
+                To add an amount only, leave “Paid” empty. To record only a payment, leave “New Amount” empty
+                and enter the paid amount (payment type is then required).
+              </p>
+            </div>
+
+            {err && (
+              <div style={{ marginBottom: 12, padding: "8px 12px", background: "#fef2f2", color: "#991b1b", border: "1px solid #fecaca", borderRadius: 6, fontSize: 13 }}>
+                {err}
+              </div>
+            )}
+            {ok && (
+              <div style={{ marginBottom: 12, padding: "8px 12px", background: "#f0fdf4", color: "#166534", border: "1px solid #bbf7d0", borderRadius: 6, fontSize: 13 }}>
+                ✓ {ok}
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button type="button" className="tk-btn tk-btn-secondary" onClick={backToList} disabled={saving}>
+                ← Back to list
+              </button>
+              <button type="submit" className="tk-btn tk-btn-primary" disabled={saving}>
+                {saving ? "Saving…" : "💾 Save Entry"}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ─────────────────────── Main Component ─────────────────────── */
 export default function CopperBookTable({ user, mode = "mine", initialOpenId = null }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -138,12 +818,14 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  // ── NEW: Monthly Rollback state ──
   const [rollbackData, setRollbackData] = useState([]);
   const [rollYear, setRollYear] = useState("all");
   const [rollHideEmpty, setRollHideEmpty] = useState(true);
   const [rollNewestFirst, setRollNewestFirst] = useState(true);
-  const [savingCash, setSavingCash] = useState(false);
+  const [savingMonth, setSavingMonth] = useState(null);
+
+  // Personal Amount modal state
+  const [showPersonalForm, setShowPersonalForm] = useState(false);
 
   const endpoint = mode === "inbox" ? "inbox" : "my";
 
@@ -161,15 +843,20 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       .catch(() => setLoading(false));
   }, [endpoint]);
 
-  const loadRollback = useCallback(() => {
-    fetch(`${API}/copperbook/monthly-rollback`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((d) => setRollbackData(Array.isArray(d) ? d : []))
-      .catch(() => setRollbackData([]));
+  const loadRollback = useCallback(async () => {
+    try {
+      const r = await fetch(`${API}/copperbook/monthly-rollback`, { headers: authHeaders() });
+      const d = await r.json();
+      if (r.ok && Array.isArray(d)) {
+        setRollbackData(d);
+        return d;
+      }
+    } catch { /* keep previous */ }
+    return null;
   }, []);
 
-  useEffect(() => { 
-    load(); 
+  useEffect(() => {
+    load();
     loadRollback();
   }, [load, loadRollback]);
 
@@ -205,10 +892,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       if (params.get("open")) {
         params.delete("open");
         const qs = params.toString();
-        window.history.replaceState(
-          {}, "",
-          window.location.pathname + (qs ? `?${qs}` : "")
-        );
+        window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : ""));
       }
     } catch { /* ignore */ }
   }
@@ -228,27 +912,40 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   }
 
   const handleCashSave = async (month, amount) => {
-    setSavingCash(true);
+    setSavingMonth(month);
     try {
       const res = await fetch(`${API}/copperbook/monthly-cash`, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ month, available_cash: Number(amount) })
+        body: JSON.stringify({ month, available_cash: Number(amount) }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to update");
-      // Update local state
-      setRollbackData(prev => prev.map(r => {
-        if (r.month === month) {
-          const discrepancy = Number(r.current_balance) - Number(amount);
-          return { ...r, available_cash: Number(amount), discrepancy: Number(discrepancy.toFixed(2)) };
+
+      let data = {};
+      try { data = await res.json(); } catch { /* */ }
+
+      if (!res.ok) {
+        throw new Error(data.error || data.msg || `Save failed (HTTP ${res.status}).`);
+      }
+
+      const fresh = await loadRollback();
+      if (fresh) {
+        const saved = fresh.find((r) => r.month === month);
+        if (!saved || Math.abs(Number(saved.available_cash) - Number(amount)) > 0.009) {
+          alert(
+            "The amount was sent but the server did not keep it. " +
+            "Please try again, and tell the developer if this keeps happening."
+          );
+          return false;
         }
-        return r;
-      }));
+      }
+
+      if (data.warning) alert(`Saved in Staff Portal, but: ${data.warning}`);
+      return true;
     } catch (err) {
-      alert(err.message);
+      alert(err.message || "Could not save Available Cash.");
+      return false;
     } finally {
-      setSavingCash(false);
+      setSavingMonth(null);
     }
   };
 
@@ -349,13 +1046,19 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     setDatePreset("");
   }
 
-  // Rollback filters
   const rollYears = [...new Set(rollbackData.map((r) => String(r.month).slice(0, 4)))].sort().reverse();
   const rollRows = rollbackData
     .filter((r) => rollYear === "all" || String(r.month).startsWith(rollYear))
-    .filter((r) => !rollHideEmpty || Number(r.equity_added || 0) !== 0 || Number(r.approved || 0) !== 0 || Number(r.discrepancy || 0) !== 0);
+    .filter((r) =>
+      !rollHideEmpty ||
+      Number(r.equity_added || 0) !== 0 ||
+      Number(r.approved || 0) !== 0 ||
+      Number(r.discrepancy || 0) !== 0 ||
+      Boolean(r.cash_is_manual)
+    );
   if (rollNewestFirst) rollRows.reverse();
 
+  /* ────────── DETAIL VIEW ────────── */
   if (openId) {
     return (
       <div className="tk-card" style={{ maxWidth: 1000, margin: "0 auto", padding: "24px" }}>
@@ -385,26 +1088,21 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
         ) : (
           <div style={{ background: "#fff", borderRadius: 12, border: "1px solid #e2e8f0", padding: "24px" }}>
             {detail.is_deleted && (
-              <div
-                style={{
-                  margin: "0 0 24px", padding: "20px", borderRadius: 10,
-                  background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b",
-                }}
-              >
+              <div style={{
+                margin: "0 0 24px", padding: "20px", borderRadius: 10,
+                background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b",
+              }}>
                 <div style={{ fontWeight: 700, marginBottom: 16, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ fontSize: 24 }}>⚠️</span> This request has been deleted
                 </div>
-
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 14, marginBottom: 20 }}>
                   <div><b>Deleted By:</b> {detail.deleted_by || "—"}</div>
                   <div><b>Deleted On:</b> {detail.deleted_at ? fmtDateTime(detail.deleted_at) : "—"}</div>
                 </div>
-
                 <div style={{ padding: "16px", background: "#fee2e2", borderRadius: 8, marginBottom: 20, fontSize: 15 }}>
                   <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13, textTransform: "uppercase", letterSpacing: 0.5, opacity: 0.8 }}>Reason for deletion</div>
                   <div>{detail.deletion_remarks || "No specific reason provided by Finance."}</div>
                 </div>
-
                 <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, borderBottom: "1px solid #fca5a5", paddingBottom: 8, textTransform: "uppercase", letterSpacing: 0.5 }}>
                   Deleted Request Data Summary
                 </div>
@@ -564,15 +1262,36 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     );
   }
 
+  /* ────────── MAIN LIST VIEW ────────── */
   return (
     <div className="tk-card" ref={cardRef}>
-      {/* ── NEW: Monthly Rollback (Staff Portal) ── */}
+      {/* ── Monthly Rollback ── */}
       <div style={{ marginBottom: 24, border: "1px solid #a7f3d0", borderRadius: 10, overflow: "hidden" }}>
-        <div style={{ background: "#ecfdf5", padding: "12px 16px", borderBottom: "1px solid #a7f3d0" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700, color: "#047857" }}>
-            <span style={{ fontSize: 18 }}>♻️</span> MONTHLY ROLLBACK
+        <div style={{ background: "#ecfdf5", padding: "12px 16px", borderBottom: "1px solid #a7f3d0", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700, color: "#047857" }}>
+              <span style={{ fontSize: 18 }}>♻️</span> MONTHLY ROLLBACK
+            </div>
+            <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>
+              Balance at end of each month
+              {isAdmin && " · Click “Set” / “Edit” on Available Cash, enter the amount and press Save."}
+            </div>
           </div>
-          <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2 }}>Balance at end of each month</div>
+
+          {/* Personal Amount button — always visible */}
+          <button
+            type="button"
+            onClick={() => setShowPersonalForm(true)}
+            style={{
+              background: "#7c3aed", color: "#fff", border: "none",
+              borderRadius: 8, padding: "8px 14px", fontSize: 12.5,
+              fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
+              boxShadow: "0 1px 3px rgba(124,58,237,0.3)",
+            }}
+            title="Personal amount — employee list & ledger"
+          >
+            ＋ Personal Amount
+          </button>
         </div>
 
         <div style={{ padding: 16 }}>
@@ -600,7 +1319,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
             <div style={{ fontSize: 12, color: "#9ca3af", padding: "8px 0" }}>No monthly data available.</div>
           ) : (
             <div style={{ maxHeight: 340, overflowY: "auto", overflowX: "auto", border: "1px solid #eef2f7", borderRadius: 6 }}>
-              <table style={{ width: "100%", minWidth: 980, borderCollapse: "collapse", fontSize: 12 }}>
+              <table style={{ width: "100%", minWidth: 1080, borderCollapse: "collapse", fontSize: 12 }}>
                 <thead>
                   <tr style={{ position: "sticky", top: 0, background: "#f8fafc", zIndex: 1 }}>
                     <th style={{ textAlign: "left", padding: "6px 10px", color: "#64748b", fontWeight: 600 }}>Month</th>
@@ -620,7 +1339,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
                     const actual = Number(row.actual_balance || 0);
                     const approval = Number(row.approved || 0);
                     const current = Number(row.current_balance || 0);
-                    const avail = Number(row.available_cash || current);
                     const disc = Number(row.discrepancy || 0);
 
                     return (
@@ -631,23 +1349,8 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, color: actual < 0 ? "#e11d48" : "#0f172a" }}>{fmtMoney(actual)}</td>
                         <td style={{ padding: "6px 10px", textAlign: "right", color: approval ? "#0f172a" : "#cbd5e1" }}>{fmtMoney(approval)}</td>
                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: current < 0 ? "#e11d48" : "#065f46" }}>{fmtMoney(current)}</td>
-                        
-                        {/* ✅ NEW: Editable Available Cash */}
-                        <td style={{ padding: "4px 10px", textAlign: "right", color: avail < 0 ? "#e11d48" : "#065f46" }}>
-                          {isAdmin ? (
-                            <input
-                              type="number"
-                              step="0.01"
-                              defaultValue={avail}
-                              onBlur={(e) => {
-                                const val = parseFloat(e.target.value);
-                                if (!isNaN(val) && val !== avail) handleCashSave(row.month, val);
-                              }}
-                              style={{ width: 110, padding: "4px 8px", textAlign: "right", border: "1px solid #cbd5e1", borderRadius: 4, fontSize: 12 }}
-                            />
-                          ) : (
-                            fmtMoney(avail)
-                          )}
+                        <td style={{ padding: "4px 10px", textAlign: "right" }}>
+                          <CashCell row={row} canEdit={isAdmin} saving={savingMonth === row.month} onSave={handleCashSave} />
                         </td>
                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, color: disc !== 0 ? "#e11d48" : "#94a3b8" }}>{fmtMoney(disc)}</td>
                       </tr>
@@ -660,7 +1363,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
         </div>
       </div>
 
-      {/* Row 1 — status tabs + search */}
+      {/* ── Toolbar row 1: status tabs + search + Personal Amount button ── */}
       <div className="tk-toolbar" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 10 }}>
         <div className="tk-filter-group" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {["all", "pending", "forwarded_to_ceo", "approved", "rejected"].map((s) => {
@@ -677,6 +1380,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
             );
           })}
         </div>
+
         <input
           className="tk-search-input"
           style={{ flex: 1, minWidth: 260 }}
@@ -684,8 +1388,24 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+
+        {/* Personal Amount button */}
+        <button
+          type="button"
+          onClick={() => setShowPersonalForm(true)}
+          style={{
+            background: "#7c3aed", color: "#fff", border: "none",
+            borderRadius: 8, padding: "8px 14px", fontSize: 13,
+            fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
+            boxShadow: "0 1px 3px rgba(124,58,237,0.3)",
+          }}
+          title="Personal amount — employee list & ledger"
+        >
+          ＋ Personal Amount
+        </button>
       </div>
 
+      {/* ── Filters row ── */}
       <div
         style={{
           display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center",
@@ -872,6 +1592,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
             </table>
           </div>
 
+          {/* ── Pagination ── */}
           <div
             style={{
               display: "flex", justifyContent: "space-between", alignItems: "center",
@@ -887,67 +1608,44 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
 
             <div style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>
               <button
-                type="button"
-                className="tk-btn tk-btn-secondary"
-                onClick={() => goToPage(1)}
-                disabled={safePage === 1}
-                style={{ padding: "6px 10px", fontSize: 13 }}
-                title="First page"
-              >
-                « First
-              </button>
+                type="button" className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(1)} disabled={safePage === 1}
+                style={{ padding: "6px 10px", fontSize: 13 }} title="First page"
+              >« First</button>
               <button
-                type="button"
-                className="tk-btn tk-btn-secondary"
-                onClick={() => goToPage(safePage - 1)}
-                disabled={safePage === 1}
+                type="button" className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(safePage - 1)} disabled={safePage === 1}
                 style={{ padding: "6px 10px", fontSize: 13 }}
-              >
-                ‹ Prev
-              </button>
+              >‹ Prev</button>
 
               {pageNumbers.map((p, i) =>
                 p === "…" ? (
                   <span key={`e${i}`} style={{ padding: "0 4px", color: "#94a3b8" }}>…</span>
                 ) : (
                   <button
-                    key={p}
-                    type="button"
-                    onClick={() => goToPage(p)}
+                    key={p} type="button" onClick={() => goToPage(p)}
                     className={`tk-btn${p === safePage ? " tk-btn-primary" : " tk-btn-secondary"}`}
                     style={{ padding: "6px 10px", fontSize: 13, minWidth: 34 }}
-                  >
-                    {p}
-                  </button>
+                  >{p}</button>
                 )
               )}
 
               <button
-                type="button"
-                className="tk-btn tk-btn-secondary"
-                onClick={() => goToPage(safePage + 1)}
-                disabled={safePage === totalPages}
+                type="button" className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(safePage + 1)} disabled={safePage === totalPages}
                 style={{ padding: "6px 10px", fontSize: 13 }}
-              >
-                Next ›
-              </button>
+              >Next ›</button>
               <button
-                type="button"
-                className="tk-btn tk-btn-secondary"
-                onClick={() => goToPage(totalPages)}
-                disabled={safePage === totalPages}
-                style={{ padding: "6px 10px", fontSize: 13 }}
-                title="Last page"
-              >
-                Last »
-              </button>
+                type="button" className="tk-btn tk-btn-secondary"
+                onClick={() => goToPage(totalPages)} disabled={safePage === totalPages}
+                style={{ padding: "6px 10px", fontSize: 13 }} title="Last page"
+              >Last »</button>
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "#475569" }}>
               <span>Rows per page:</span>
               <select
-                className="tk-input"
-                value={pageSize}
+                className="tk-input" value={pageSize}
                 onChange={(e) => setPageSize(Number(e.target.value))}
                 style={{ padding: "6px 8px", fontSize: 13 }}
               >
@@ -960,6 +1658,13 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
           </div>
         </>
       )}
+
+      {/* Personal Amount modal (employee list → ledger form) */}
+      <PersonalAmountModal
+        open={showPersonalForm}
+        onClose={() => setShowPersonalForm(false)}
+        onSaved={() => { /* noop */ }}
+      />
     </div>
   );
 }

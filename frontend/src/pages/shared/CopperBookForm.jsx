@@ -1,6 +1,7 @@
 // frontend/src/pages/shared/CopperBookForm.jsx
 import { useState, useMemo, useEffect, useCallback } from "react";
 import toast from "react-hot-toast";
+import { PersonalAmountModal } from "./CopperBookTable"; // ← NEW
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const DEPARTMENTS = [
@@ -10,7 +11,7 @@ const DEPARTMENTS = [
   "IT Development",
   "IT Sales",
   "PCM",
-  "Everglades ",
+  "Everglades (Pharmacy)", // ← FIXED (was "Everglades " with trailing space)
   "Corporate Management",
   "Dental",
 ];
@@ -72,6 +73,9 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [employeeFiles, setEmployeeFiles] = useState({});
+
+  // NEW: Personal Amount modal
+  const [showPersonalForm, setShowPersonalForm] = useState(false);
 
   const isPayroll = department === PAYROLL_DEPARTMENT;
   const needsAmount = !(isPayroll && payrollMode === "employees");
@@ -316,7 +320,27 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
 
   return (
     <div className="tk-card">
-      <div className="tk-card-title">📘 New CopperBook Request</div>
+      {/* NEW: title row with Personal Amount button */}
+      <div
+        className="tk-card-title"
+        style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}
+      >
+        <span>📘 New CopperBook Request</span>
+        <button
+          type="button"
+          onClick={() => setShowPersonalForm(true)}
+          style={{
+            background: "#7c3aed", color: "#fff", border: "none",
+            borderRadius: 8, padding: "8px 14px", fontSize: 13,
+            fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap",
+            boxShadow: "0 1px 3px rgba(124,58,237,0.3)",
+          }}
+          title="Add personal amount entries"
+        >
+          ＋ Personal Amount
+        </button>
+      </div>
+
       {msg.text && (
         <div className={`tk-alert ${msg.ok ? "tk-alert-success" : "tk-alert-error"}`}>
           {msg.text}
@@ -674,6 +698,12 @@ export default function CopperBookForm({ user, allEmployees, onCreated }) {
           {submitting ? "⏳ Submitting…" : "📘 Submit to Finance"}
         </button>
       </form>
+
+      {/* NEW: Personal Amount modal (ledger format) */}
+      <PersonalAmountModal
+        open={showPersonalForm}
+        onClose={() => setShowPersonalForm(false)}
+      />
     </div>
   );
 }

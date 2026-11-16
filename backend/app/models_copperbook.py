@@ -82,11 +82,31 @@ class CopperBookEmployeeEntry(db.Model):
     attachment_mimetype = db.Column(db.String(100), nullable=True)
 
 
-# ✅ NEW MODEL for Monthly Available Cash
+# Monthly Available Cash
 class CopperBookMonthlyCash(db.Model):
     __tablename__ = "copper_book_monthly_cash"
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    month = db.Column(db.String(7), unique=True, nullable=False, index=True) # Format: 'YYYY-MM'
+    month = db.Column(db.String(7), unique=True, nullable=False, index=True)  # 'YYYY-MM'
     available_cash = db.Column(db.Numeric(14, 2), nullable=False, default=0)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# Personal Amount entries (LEDGER)
+class CopperBookPersonalAmount(db.Model):
+    __tablename__ = "copper_book_personal_amounts"
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    employee_name = db.Column(db.String(150), nullable=False, index=True)
+    # "amount" = the NEW amount added in this entry (debit)
+    amount = db.Column(db.Numeric(14, 2), nullable=False, default=0)
+    # ledger fields
+    total_amount = db.Column(db.Numeric(14, 2), nullable=True)   # outstanding + new amount
+    paid = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    payment_type = db.Column(db.String(50), nullable=True)
+    entry_date = db.Column(db.Date, nullable=False, index=True)
+    department = db.Column(db.String(50), nullable=False)
+    remarks = db.Column(db.Text, nullable=True)
+    created_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
