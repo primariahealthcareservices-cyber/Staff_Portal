@@ -23,6 +23,9 @@ const ENTRY_STATUS_COLOR = {
   rejected: { bg: "#fee2e2", fg: "#991b1b" },
 };
 
+// Full list of CopperBook departments. Used for the Personal Amount form AND
+// for the Department filter, so a department (e.g. "IT Sales") is always
+// selectable even before any request has been raised for it.
 const FALLBACK_DEPARTMENTS = [
   "Office Administration", "CareDx", "MedTech", "IT Development",
   "IT Sales", "PCM", "Everglades (Pharmacy)", "Corporate Management", "Dental",
@@ -949,8 +952,11 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     }
   };
 
+  // Department filter options: the FULL department list (so "IT Sales" is always
+  // available, even before any request exists for it) plus any extra department
+  // names that appear in the loaded requests.
   const departments = useMemo(() => {
-    const s = new Set();
+    const s = new Set(FALLBACK_DEPARTMENTS);
     rows.forEach((r) => { if (r.department) s.add(r.department); });
     return Array.from(s).sort((a, b) => a.localeCompare(b));
   }, [rows]);

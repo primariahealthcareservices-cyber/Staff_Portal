@@ -1,6 +1,6 @@
 // frontend/src/pages/shared/TicketManagement.jsx
 import { useState, useEffect, useCallback } from "react";
-import { useSearchParams } from "react-router-dom"; // ✅ ADDED
+import { useSearchParams } from "react-router-dom";
 import "./TicketManagement.css";
 import CopperBookForm from "./CopperBookForm";
 import CopperBookTable from "./CopperBookTable";
@@ -16,7 +16,70 @@ function authHeadersNoContentType() {
   return { Authorization: `Bearer ${token}` };
 }
 
-const DEPARTMENTS = ["PCM", "IT", "CareDx", "MedTech", "HR", "Pharmacy"];
+/**
+ * Safely read a response body. Never throws on an empty / non-JSON body
+ * (e.g. a proxy 502/504 with no content). Returns {} in that case.
+ */
+async function parseResponse(res) {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+/** Throws a readable Error when the response is not OK. */
+function assertOk(res, data, fallback) {
+  if (!res.ok) {
+    throw new Error(
+      data.error || `${fallback} (server error ${res.status}). Please try again.`
+    );
+  }
+}
+
+const DEPARTMENTS = ["PCM", "IT", "IT Sales", "CareDx", "MedTech", "HR", "Pharmacy"];
+
+// ─── department matching (mirrors backend _ticket_dept_matches_user_dept) ──
+const TICKET_DEPT_ALIASES = {
+  Pharmacy: ["Everglades (Pharmacy)"],
+};
+
+// Departments with their OWN ticket option. They are not merged into a
+// broader one ("IT" tickets do not reach IT Sales, and vice-versa).
+const STANDALONE_DEPARTMENTS = ["IT Sales"];
+
+function isUnder(ud, base) {
+  return ud === base || ud.startsWith(base + " ") || ud.startsWith(base + "(");
+}
+
+function deptMatches(ticketDept, userDept) {
+  if (!ticketDept || !userDept) return false;
+  const td = String(ticketDept).trim().toLowerCase();
+  const ud = String(userDept).trim().toLowerCase();
+  const standalone = STANDALONE_DEPARTMENTS.map((x) => x.toLowerCase());
+
+  // Standalone ticket department: only its own members
+  if (standalone.includes(td)) return isUnder(ud, td);
+
+  // Any other ticket department never reaches members of a standalone one
+  if (standalone.some((sd) => isUnder(ud, sd))) return false;
+
+  if (isUnder(ud, td)) return true;
+
+  const aliases =
+    TICKET_DEPT_ALIASES[ticketDept] ||
+    TICKET_DEPT_ALIASES[String(ticketDept).trim()] ||
+    [];
+  for (const alias of aliases) {
+    const na = String(alias).trim().toLowerCase();
+    if (na && isUnder(ud, na)) return true;
+  }
+
+  if (td.startsWith(ud + " ") || td.startsWith(ud + "(")) return true;
+  return false;
+}
 
 const STATUSES = ["open", "assigned", "in_progress", "waiting_for_user", "resolved", "closed"];
 
@@ -117,8 +180,14 @@ function RaiseTicketForm({ user, allEmployees, onCreated, onSuccess }) {
 
   const today = new Date().toISOString().split("T")[0];
 
+  // Uses deptMatches so "IT" matches "IT Development" and "IT Sales" only matches IT Sales staff
   const employeesInDept = department
-    ? allEmployees.filter((e) => e.department === department && e.id !== user?.id && e.is_active !== false)
+    ? allEmployees.filter(
+        (e) =>
+          deptMatches(department, e.department) &&
+          e.id !== user?.id &&
+          e.is_active !== false
+      )
     : [];
 
   function pickDepartment(d) {
@@ -140,6 +209,7 @@ function RaiseTicketForm({ user, allEmployees, onCreated, onSuccess }) {
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (submitting) return; // guard against double-submit
     setMsg({ text: "", ok: true });
 
     if (!department) { setMsg({ text: "Please select a department.", ok: false }); return; }
@@ -171,8 +241,8 @@ function RaiseTicketForm({ user, allEmployees, onCreated, onSuccess }) {
         headers: authHeadersNoContentType(),
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to raise the ticket.");
+      const data = await parseResponse(res);
+      assertOk(res, data, "Failed to raise the ticket");
 
       setDepartment(""); setAssignMode(ASSIGN_MODES.DEPARTMENT); setAssigneeIds([]);
       setPriority("medium"); setDescription(""); setDueDate(""); setFile(null);
@@ -432,35 +502,51 @@ function TicketDetailModal({ ticketId, currentUser, onClose, onUpdated }) {
   const fetchDetail = useCallback(() => {
     setLoading(true);
     fetch(`${API}/tickets/${ticketId}`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((d) => { setTicket(d); setNewStatus(d.status); setLoading(false); })
+      .then(async (r) => {
+        const d = await parseResponse(r);
+        if (!r.ok || !d.id) {
+          setTicket(null);
+        } else {
+          setTicket(d);
+          setNewStatus(d.status);
+        }
+        setLoading(false);
+      })
       .catch(() => setLoading(false));
   }, [ticketId]);
 
   useEffect(() => { fetchDetail(); }, [fetchDetail]);
 
+  // Uses deptMatches so an "IT Development" GM can manage an "IT" ticket.
+  // For unassigned department tickets, any member of that department
+  // (except the raiser) can work on it.
   const canManage =
     !!ticket &&
     !!currentUser &&
     (currentUser.role === "admin" ||
       ticketAssigneeIds(ticket).includes(currentUser.id) ||
-      (currentUser.department === ticket.department &&
-        (currentUser.role === "manager" || (currentUser.designation || "").toLowerCase().includes("gm"))));
+      (deptMatches(ticket.department, currentUser.department) &&
+        (currentUser.role === "manager" ||
+          (currentUser.designation || "").toLowerCase().includes("gm") ||
+          (ticketAssigneeIds(ticket).length === 0 &&
+            ticket.raised_by_id !== currentUser.id))));
 
   const isRaiser = !!ticket && currentUser?.id === ticket.raised_by_id;
 
-  async function handleStatusUpdate() {
-    if (!newStatus || newStatus === ticket.status) return;
+  // Accepts an explicit status so buttons don't rely on async state updates.
+  async function handleStatusUpdate(statusOverride) {
+    const target = typeof statusOverride === "string" ? statusOverride : newStatus;
+    if (!target || target === ticket.status) return;
     setSavingStatus(true);
     setMsg({ text: "", ok: true });
     try {
       const res = await fetch(`${API}/tickets/${ticketId}/status`, {
         method: "PUT",
         headers: authHeaders(),
-        body: JSON.stringify({ status: newStatus }),
+        body: JSON.stringify({ status: target }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to update status.");
+      const data = await parseResponse(res);
+      assertOk(res, data, "Failed to update status");
       setMsg({ text: "Status updated. The raiser has been notified.", ok: true });
       fetchDetail();
       onUpdated && onUpdated();
@@ -480,8 +566,8 @@ function TicketDetailModal({ ticketId, currentUser, onClose, onUpdated }) {
         headers: authHeaders(),
         body: JSON.stringify({ message: comment.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to post comment.");
+      const data = await parseResponse(res);
+      assertOk(res, data, "Failed to post comment");
       setComment("");
       fetchDetail();
     } catch (err) {
@@ -573,7 +659,11 @@ function TicketDetailModal({ ticketId, currentUser, onClose, onUpdated }) {
                 <select className="tk-select" style={{ maxWidth: 220 }} value={newStatus} onChange={(e) => setNewStatus(e.target.value)}>
                   {STATUSES.map((s) => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
                 </select>
-                <button className="tk-btn tk-btn-primary tk-btn-sm" onClick={handleStatusUpdate} disabled={savingStatus || newStatus === ticket.status}>
+                <button
+                  className="tk-btn tk-btn-primary tk-btn-sm"
+                  onClick={() => handleStatusUpdate()}
+                  disabled={savingStatus || newStatus === ticket.status}
+                >
                   {savingStatus ? "Saving…" : "Update"}
                 </button>
               </div>
@@ -582,10 +672,18 @@ function TicketDetailModal({ ticketId, currentUser, onClose, onUpdated }) {
             {isRaiser && ticket.status === "resolved" && (
               <div className="tk-status-row">
                 <span style={{ fontSize: 13.5 }}>Happy with the resolution?</span>
-                <button className="tk-btn tk-btn-primary tk-btn-sm" onClick={() => { setNewStatus("closed"); handleStatusUpdate(); }}>
+                <button
+                  className="tk-btn tk-btn-primary tk-btn-sm"
+                  disabled={savingStatus}
+                  onClick={() => handleStatusUpdate("closed")}
+                >
                   ✓ Close Ticket
                 </button>
-                <button className="tk-btn tk-btn-secondary tk-btn-sm" onClick={() => { setNewStatus("waiting_for_user"); handleStatusUpdate(); }}>
+                <button
+                  className="tk-btn tk-btn-secondary tk-btn-sm"
+                  disabled={savingStatus}
+                  onClick={() => handleStatusUpdate("waiting_for_user")}
+                >
                   Reopen — Still an Issue
                 </button>
               </div>
@@ -593,7 +691,11 @@ function TicketDetailModal({ ticketId, currentUser, onClose, onUpdated }) {
             {isRaiser && ticket.status === "closed" && (
               <div className="tk-status-row">
                 <span style={{ fontSize: 13.5 }}>Need to reopen this ticket?</span>
-                <button className="tk-btn tk-btn-secondary tk-btn-sm" onClick={() => { setNewStatus("open"); handleStatusUpdate(); }}>
+                <button
+                  className="tk-btn tk-btn-secondary tk-btn-sm"
+                  disabled={savingStatus}
+                  onClick={() => handleStatusUpdate("open")}
+                >
                   Reopen Ticket
                 </button>
               </div>
@@ -640,7 +742,6 @@ function StatCard({ value, label, color, icon, accent }) {
 
 /* ─── CopperBook Panel (wrapper for the three sub-tabs) ────────── */
 function CopperBookPanel({ user, allEmployees, initialOpenId }) {
-  // ✅ If initialOpenId is passed, default to "mine" tab
   const [subTab, setSubTab] = useState(initialOpenId ? "mine" : "create");
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -669,7 +770,6 @@ function CopperBookPanel({ user, allEmployees, initialOpenId }) {
         />
       )}
 
-      {/* ✅ Pass initialOpenId down to CopperBookTable */}
       {subTab === "mine" && (
         <CopperBookTable key={`mine-${refreshKey}`} user={user} mode="mine" initialOpenId={initialOpenId} />
       )}
@@ -691,24 +791,22 @@ export default function TicketManagement({ user, allEmployees = [] }) {
   const [openTicketId, setOpenTicketId] = useState(null);
   const [successInfo, setSuccessInfo] = useState(null);
   const [toast, setToast] = useState("");
-  
-  // ✅ Read URL parameters to auto-open CopperBook
+
   const [searchParams] = useSearchParams();
   const openIdFromUrl = searchParams.get("open");
 
   useEffect(() => {
     if (openIdFromUrl) {
-      setTab("copperbook"); // Automatically switch to the CopperBook tab
+      setTab("copperbook");
     }
   }, [openIdFromUrl]);
 
-  // ── CopperBook access gate ────────────────────────────────────
   const canViewCopperBook = canAccessCopperBook(user);
 
   const fetchMine = useCallback(() => {
     setLoadingMine(true);
     fetch(`${API}/tickets/my`, { headers: authHeaders() })
-      .then((r) => r.json())
+      .then(parseResponse)
       .then((d) => { setMyTickets(d.tickets || []); setLoadingMine(false); })
       .catch(() => setLoadingMine(false));
   }, []);
@@ -716,7 +814,7 @@ export default function TicketManagement({ user, allEmployees = [] }) {
   const fetchInbox = useCallback(() => {
     setLoadingInbox(true);
     fetch(`${API}/tickets/inbox`, { headers: authHeaders() })
-      .then((r) => r.json())
+      .then(parseResponse)
       .then((d) => { setInboxTickets(d.tickets || []); setLoadingInbox(false); })
       .catch(() => setLoadingInbox(false));
   }, []);
@@ -755,7 +853,6 @@ export default function TicketManagement({ user, allEmployees = [] }) {
         </button>
       </div>
 
-      {/* ── Main top-level tabs ── */}
       <div className="tk-tabs">
         <button className={`tk-tab${tab === "raise" ? " active" : ""}`} onClick={() => setTab("raise")}>
           🎫 Raise Ticket
@@ -816,7 +913,6 @@ export default function TicketManagement({ user, allEmployees = [] }) {
         </>
       )}
 
-      {/* ── CopperBook tab content (guarded) ── */}
       {canViewCopperBook && tab === "copperbook" && (
         <CopperBookPanel user={user} allEmployees={allEmployees} initialOpenId={openIdFromUrl} />
       )}

@@ -6,6 +6,9 @@ import "./AdminDashboard.css";
 const API = "http://localhost:5000/api";
 const LOGO_SRC = "/primaria.png";
 
+// Departments hidden from the "Employees by Department" chart
+const EXCLUDED_DEPARTMENTS = ["IT Development", "IT Team"];
+
 function authHeaders() {
   const token = localStorage.getItem("token");
   return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
@@ -101,6 +104,7 @@ function DashboardTab({ user, leaves, attendance, allUsers }) {
   const deptMap = {};
   allUsers.forEach((u) => {
     const dept = u.department || "Unassigned";
+    if (EXCLUDED_DEPARTMENTS.includes(dept)) return; // skip excluded departments
     deptMap[dept] = (deptMap[dept] || 0) + 1;
   });
   const depts = Object.entries(deptMap).sort((a, b) => b[1] - a[1]);
@@ -448,7 +452,7 @@ function MonthlyAttendanceModal({ employee, onClose }) {
           <button className="ad-modal-close" onClick={onClose}>×</button>
         </div>
         <div style={{ marginBottom: 16 }}><input type="month" className="ad-select" value={month} onChange={(e) => setMonth(e.target.value)} /></div>
-        
+
         <div className="ad-attendance-summary" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 12 }}>
           <div className="ad-att-sum-card total"><div className="value">{monthStats.totalDays}</div><div className="label">Total Days</div></div>
           <div className="ad-att-sum-card present"><div className="value">{monthStats.present}</div><div className="label">Present</div></div>
@@ -876,7 +880,7 @@ function CopperBookDetailModal({ requestId, onClose }) {
 function NotificationsTab({ onRead }) {
   const [notifs, setNotifs] = useState([]);
   const [loading, setLoading] = useState(true);
-  
+
   // ✅ State to hold the selected CopperBook ID for the popup
   const [selectedRequestId, setSelectedRequestId] = useState(null);
 
@@ -934,11 +938,11 @@ function NotificationsTab({ onRead }) {
                 {!n.is_read && <div className="ad-notif-dot" />}
                 <p style={{ margin: 0, color: n.is_read ? "#555" : "#1a1a1a", fontSize: 14 }}>{n.message}</p>
               </div>
-              
+
               <div style={{ display: "flex", gap: 8 }}>
                 {isCopperBook && (
-                  <button 
-                    className="ad-btn ad-btn-info ad-btn-sm" 
+                  <button
+                    className="ad-btn ad-btn-info ad-btn-sm"
                     onClick={() => handleView(n)}
                     style={{
                       background: isDeleted ? "#fef2f2" : "#eff6ff",

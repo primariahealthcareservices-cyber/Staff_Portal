@@ -122,8 +122,16 @@ class Ticket(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     ticket_number = db.Column(db.String(20), unique=True, nullable=False)
+
+    # NOTE: this list must match DEPARTMENTS in routes/tickets.py AND the
+    # actual MySQL ENUM on the `tickets.department` column. db.create_all()
+    # does NOT alter existing tables, so run the ALTER TABLE shown in the
+    # instructions after changing this list.
     department = db.Column(
-        db.Enum("PCM", "IT", "CareDx", "MedTech", name="ticket_department"),
+        db.Enum(
+            "PCM", "IT", "IT Sales", "CareDx", "MedTech", "HR", "Pharmacy",
+            name="ticket_department",
+        ),
         nullable=False,
     )
     raised_by_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)

@@ -279,6 +279,77 @@ def _push_to_financehub(req, user, assignee_names, payroll_mode=""):
         return False, str(e)
 
 # ============================================================================
+# Personal Amount → Billing Portal mirror
+#   One Staff-Portal ledger row (CopperBookPersonalAmount) becomes up to TWO
+#   Billing-Portal flat transactions:
+#     - "{id}-given"  for p.amount  (the new amount / debit)
+#     - "{id}-paid"   for p.paid    (the payment / credit)
+#   Both are upserted by remote_key, so re-pushing a row is idempotent.
+# ============================================================================
+def _push_personal_to_financehub(entries, event="upsert"):
+    base  = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    if not base or not token:
+        print("[personal-sync] FINANCEHUB_BASE_URL / FINANCEHUB_SERVICE_TOKEN not set")
+        return False, "Missing FINANCEHUB_BASE_URL / FINANCEHUB_SERVICE_TOKEN"
+
+    txns = []
+    for p in entries:
+        if event == "delete":
+            txns.append({"remote_key": f"{p.id}-given", "event": "delete"})
+            txns.append({"remote_key": f"{p.id}-paid",  "event": "delete"})
+            continue
+
+        given = float(p.amount or 0)
+        paid  = float(p.paid   or 0)
+        date_ = p.entry_date.isoformat() if p.entry_date else None
+        base_note = (p.remarks or "").strip()
+
+        if given > 0:
+            txns.append({
+                "remote_key":          f"{p.id}-given",
+                "employee_name":       p.employee_name,
+                "employee_department": p.department,
+                "txn_type":            "given",
+                "amount":              given,
+                "txn_date":            date_,
+                "note":                (base_note or None),
+            })
+
+        if paid > 0:
+            pay_tag = (p.payment_type or "").strip()
+            note = f"{pay_tag} payment" if pay_tag else "Payment"
+            if base_note:
+                note += f" — {base_note}"
+            txns.append({
+                "remote_key":          f"{p.id}-paid",
+                "employee_name":       p.employee_name,
+                "employee_department": p.department,
+                "txn_type":            "paid",
+                "amount":              paid,
+                "txn_date":            date_,
+                "note":                note[:500],
+            })
+
+    if not txns:
+        return True, "nothing to send"
+
+    try:
+        resp = requests.post(
+            f"{base}/api/copperbook/intake-personal",
+            json={"transactions": txns},
+            headers={"X-Service-Token": token},
+            timeout=10,
+        )
+        if resp.ok:
+            return True, "ok"
+        print(f"[personal-sync] HTTP {resp.status_code}: {resp.text[:300]}")
+        return False, f"Billing Portal HTTP {resp.status_code}"
+    except Exception as e:
+        print(f"[personal-sync] error: {e}")
+        return False, str(e)
+
+# ============================================================================
 # Monthly Rollback Calculation & Sync endpoints
 # ============================================================================
 def _is_capital_equity(r):
@@ -628,9 +699,16 @@ def create_personal_amount():
         db.session.add(entry)
         db.session.commit()
 
+        # ── mirror to Billing Portal ──
+        ok, msg = _push_personal_to_financehub([entry])
+        if not ok:
+            print(f"[personal-sync] row {entry.id} not mirrored: {msg}")
+
         return jsonify({
             "message": "Ledger entry saved.",
             "entry": _serialize_personal_amount(entry),
+            "financehub_synced": ok,
+            "financehub_message": None if ok else msg,
         }), 201
     except Exception as e:
         db.session.rollback()
@@ -646,6 +724,30 @@ def list_personal_amounts():
             .order_by(CopperBookPersonalAmount.id.desc())
             .all())
     return jsonify({"entries": [_serialize_personal_amount(p) for p in rows]}), 200
+
+# ── Backfill: mirror every Personal Amount row to the Billing Portal ──
+@copperbook_bp.route("/sync-personal-all", methods=["POST", "OPTIONS"])
+@jwt_required()
+def sync_personal_all():
+    """Admin one-shot: mirror every CopperBookPersonalAmount row to the Billing Portal."""
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role not in ("admin", "SuperAdmin", "Corporate"):
+        return jsonify({"error": "Admin only."}), 403
+
+    rows = (CopperBookPersonalAmount.query
+            .order_by(CopperBookPersonalAmount.id.asc())
+            .all())
+    if not rows:
+        return jsonify({"count": 0, "synced": True, "message": "Nothing to sync."}), 200
+
+    ok, msg = _push_personal_to_financehub(rows)
+    return jsonify({
+        "count":   len(rows),
+        "synced":  ok,
+        "message": msg,
+    }), (200 if ok else 502)
 # ============================================================================
 
 @copperbook_bp.route("/config-check", methods=["GET", "OPTIONS"])

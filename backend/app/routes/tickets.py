@@ -1,14 +1,15 @@
-from flask import Blueprint, request, jsonify, Response
+from flask import Blueprint, request, jsonify, Response, current_app, g
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app import db
 from app.models import User, Ticket, TicketAssignee, TicketComment, TicketStatusHistory, Notification
 from app.email_templates import send_branded_email
+import threading
 import traceback
 from datetime import datetime, date
 
 tickets_bp = Blueprint("tickets", __name__)
 
-DEPARTMENTS = ("PCM", "IT", "CareDx", "MedTech", "HR", "Pharmacy")
+DEPARTMENTS = ("PCM", "IT", "IT Sales", "CareDx", "MedTech", "HR", "Pharmacy")
 PRIORITIES = ("low", "medium", "high", "urgent")
 STATUSES = ("open", "assigned", "in_progress", "waiting_for_user", "resolved", "closed")
 
@@ -16,18 +17,82 @@ MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 MAX_ASSIGNEES = 2
 
 
+# ─── department matching ────────────────────────────────────────────────────
+# The ticket form uses broad ticket departments (e.g. "IT", "Pharmacy"),
+# while `users.department` stores finer-grained names
+# (e.g. "IT Development", "Everglades (Pharmacy)").
+# A ticket raised to a broad department must reach every user whose DB
+# department belongs under it.
+#
+# Add to TICKET_DEPT_ALIASES if a broad ticket department maps to a DB
+# department that does NOT share a prefix (e.g. "HR" -> "Human Resources").
+#
+# STANDALONE_DEPARTMENTS are departments that have their OWN ticket option
+# and must NOT be swallowed by a broader one. "IT Sales" starts with "IT",
+# so without this an "IT" ticket would also reach IT Sales staff, and an
+# "IT Sales" ticket could reach plain "IT" staff.
+
+TICKET_DEPT_ALIASES = {
+    "Pharmacy": ["Everglades (Pharmacy)"],
+}
+
+STANDALONE_DEPARTMENTS = ["IT Sales"]
+
+
+def _norm_dept(s):
+    return (s or "").strip().lower()
+
+
+def _is_under(ud, base):
+    """ud equals base, or is a sub-department of base ('base x' / 'base(x)')."""
+    return ud == base or ud.startswith(base + " ") or ud.startswith(base + "(")
+
+
+def _ticket_dept_matches_user_dept(ticket_dept, user_dept):
+    """
+    True if a ticket raised for `ticket_dept` should be visible/notified
+    to a user whose DB department is `user_dept`.
+    """
+    if not ticket_dept or not user_dept:
+        return False
+    td = _norm_dept(ticket_dept)
+    ud = _norm_dept(user_dept)
+    standalone = [_norm_dept(x) for x in STANDALONE_DEPARTMENTS]
+
+    # Standalone ticket department (e.g. "IT Sales"): only its own members.
+    if td in standalone:
+        return _is_under(ud, td)
+
+    # Any other ticket department never reaches members of a standalone one.
+    if any(_is_under(ud, sd) for sd in standalone):
+        return False
+
+    # 1) exact / prefix match: "it" matches "it development"
+    if _is_under(ud, td):
+        return True
+
+    # 2) explicit alias map
+    aliases = TICKET_DEPT_ALIASES.get(ticket_dept, []) + TICKET_DEPT_ALIASES.get(ticket_dept.title(), [])
+    for alias in aliases:
+        na = _norm_dept(alias)
+        if na and _is_under(ud, na):
+            return True
+
+    # 3) reverse prefix (rare): user dept is a subset of ticket dept
+    if td.startswith(ud + " ") or td.startswith(ud + "("):
+        return True
+
+    return False
+
+
 # ─── helpers ────────────────────────────────────────────────────────────────
 def is_gm_or_manager(user, department=None):
     if not user:
         return False
-    if user.role == "manager":
+    if user.role == "manager" or (user.designation and "gm" in user.designation.lower()):
         if department is None:
             return True
-        return (user.department or "") == department
-    if user.designation and "gm" in user.designation.lower():
-        if department is None:
-            return True
-        return (user.department or "") == department
+        return _ticket_dept_matches_user_dept(department, user.department)
     return False
 
 
@@ -44,6 +109,13 @@ def can_manage_ticket(user, ticket):
         return True
     if is_gm_or_manager(user, department=ticket.department):
         return True
+    # Unassigned department ticket: any member of that department (except the raiser) can work on it
+    if (
+        not ticket.assignees
+        and ticket.raised_by_id != user.id
+        and _ticket_dept_matches_user_dept(ticket.department, user.department)
+    ):
+        return True
     return False
 
 
@@ -58,7 +130,7 @@ def can_view_ticket(user, ticket):
         return True
     if is_gm_or_manager(user, department=ticket.department):
         return True
-    if not ticket.assignees and (user.department or "") == ticket.department:
+    if not ticket.assignees and _ticket_dept_matches_user_dept(ticket.department, user.department):
         return True
     return False
 
@@ -97,39 +169,70 @@ def serialize_ticket(t, include_comments=False):
     return data
 
 
+# ─── notifications + background email ───────────────────────────────────────
+# Emails are QUEUED during the request and only sent AFTER a successful
+# db.session.commit(), in a background thread. This keeps the HTTP response
+# fast (no SMTP wait) and guarantees no emails go out if the commit fails.
+
+def _queue_email(recipient, message):
+    if not hasattr(g, "pending_emails"):
+        g.pending_emails = []
+    g.pending_emails.append((recipient, message))
+
+
+def discard_emails():
+    """Call on rollback / error so nothing is sent for a failed request."""
+    g.pending_emails = []
+
+
+def flush_emails():
+    """Call AFTER db.session.commit(). Sends queued emails in a background thread."""
+    emails = getattr(g, "pending_emails", [])
+    g.pending_emails = []
+    if not emails:
+        return
+    app = current_app._get_current_object()
+
+    def _worker():
+        with app.app_context():
+            for recipient, message in emails:
+                try:
+                    send_branded_email(
+                        recipient=recipient,
+                        subject="Ticket Update",
+                        heading="Ticket Notification",
+                        intro=message,
+                        closing="Open the Staff Portal to view details and take action.",
+                    )
+                except Exception as mail_err:
+                    print("Mail error: " + str(mail_err))
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def notify(user_id, message, related_id=None):
-    """Creates the in-app notification AND emails the person (branded HTML)."""
-    notif = Notification(
+    """Creates the in-app notification and QUEUES the email (sent after commit)."""
+    db.session.add(Notification(
         user_id=user_id,
         message=message,
         is_read=False,
         related_type="ticket",
         related_id=related_id,
-    )
-    db.session.add(notif)
-
+    ))
     user = User.query.get(user_id)
     if user and user.email:
-        try:
-            send_branded_email(
-                recipient=user.email,
-                subject="Ticket Update",
-                heading="Ticket Notification",
-                intro=message,
-                closing="Open the Staff Portal to view details and take action.",
-            )
-        except Exception as mail_err:
-            print("Mail error: " + str(mail_err))
+        _queue_email(user.email, message)
 
 
 def department_active_users(department, exclude_id=None):
-    q = User.query.filter(
-        User.is_active == True,  # noqa: E712
-        User.department == department,
-    )
+    """
+    Return active users whose DB department belongs under the ticket department.
+    e.g. ticket_dept="IT" -> users in "IT Development"; "IT Sales" tickets -> only IT Sales users.
+    """
+    q = User.query.filter(User.is_active == True)  # noqa: E712
     if exclude_id is not None:
         q = q.filter(User.id != exclude_id)
-    return q.all()
+    return [u for u in q.all() if _ticket_dept_matches_user_dept(department, u.department)]
 
 
 def notify_assignees_or_department(ticket, message_fn, exclude_id=None):
@@ -173,22 +276,21 @@ def inbox():
         if user.role == "admin":
             tickets = Ticket.query.order_by(Ticket.created_at.desc()).all()
         else:
-            assigned_ticket_ids = db.session.query(TicketAssignee.ticket_id).filter(
-                TicketAssignee.user_id == user.id
-            )
-            tickets = (
-                Ticket.query.filter(
-                    db.or_(
-                        Ticket.id.in_(assigned_ticket_ids),
-                        db.and_(
-                            ~Ticket.assignees.any(),
-                            Ticket.department == user.department,
-                        ),
-                    )
-                )
-                .order_by(Ticket.created_at.desc())
+            assigned_ticket_ids = {
+                row[0]
+                for row in db.session.query(TicketAssignee.ticket_id)
+                .filter(TicketAssignee.user_id == user.id)
                 .all()
-            )
+            }
+            all_tickets = Ticket.query.order_by(Ticket.created_at.desc()).all()
+            tickets = [
+                t for t in all_tickets
+                if t.id in assigned_ticket_ids
+                or (
+                    not t.assignees
+                    and _ticket_dept_matches_user_dept(t.department, user.department)
+                )
+            ]
 
         return jsonify({"tickets": [serialize_ticket(t) for t in tickets]}), 200
     except Exception as e:
@@ -261,7 +363,11 @@ def create_ticket():
             if uid in seen_ids:
                 continue
             emp = User.query.get(uid)
-            if not emp or emp.department != department or emp.is_active is False:
+            if (
+                not emp
+                or emp.is_active is False
+                or not _ticket_dept_matches_user_dept(department, emp.department)
+            ):
                 return jsonify({"error": "Selected assignee is not an active member of that department."}), 400
             if emp.id == user.id:
                 return jsonify({"error": "You cannot assign a ticket to yourself."}), 400
@@ -332,6 +438,7 @@ def create_ticket():
         )
 
         db.session.commit()
+        flush_emails()  # send emails in background, only after a successful commit
 
         return jsonify({
             "message": "Ticket created successfully.",
@@ -341,6 +448,7 @@ def create_ticket():
 
     except Exception as e:
         db.session.rollback()
+        discard_emails()
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
@@ -352,11 +460,13 @@ def update_status(ticket_id):
     try:
         user_id = int(get_jwt_identity())
         user = User.query.get(user_id)
+        if not user:
+            return jsonify({"error": "User not found"}), 404
         ticket = Ticket.query.get(ticket_id)
         if not ticket:
             return jsonify({"error": "Ticket not found"}), 404
 
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         new_status = (data.get("status") or "").strip()
         if new_status not in STATUSES:
             return jsonify({"error": "Invalid status."}), 400
@@ -401,10 +511,12 @@ def update_status(ticket_id):
                    related_id=ticket.id)
 
         db.session.commit()
+        flush_emails()
         return jsonify({"message": "Status updated.", "status": ticket.status}), 200
 
     except Exception as e:
         db.session.rollback()
+        discard_emails()
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
@@ -423,7 +535,7 @@ def add_comment(ticket_id):
         if not can_view_ticket(user, ticket):
             return jsonify({"error": "Unauthorized"}), 403
 
-        data = request.get_json() or {}
+        data = request.get_json(silent=True) or {}
         message = (data.get("message") or "").strip()
         if not message:
             return jsonify({"error": "Comment cannot be empty."}), 400
@@ -448,10 +560,12 @@ def add_comment(ticket_id):
                            related_id=ticket.id)
 
         db.session.commit()
+        flush_emails()
         return jsonify({"message": "Comment added."}), 201
 
     except Exception as e:
         db.session.rollback()
+        discard_emails()
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
