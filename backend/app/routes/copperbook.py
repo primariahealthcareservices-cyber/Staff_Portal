@@ -39,8 +39,12 @@ BASE_CATEGORIES = (
 )
 DEPT_EXTRA_CATEGORIES = {CORPORATE_DEPARTMENT: ("Capital Equity",)}
 
-FIXED_OPENING_MONTH = (2026, 1)
-FIXED_OPENING_BALANCE = 1_000_000.0
+# The rollback chain starts here. The Roll Over Balance of this month is
+# FIXED_OPENING_BALANCE; every later month rolls from the previous month's
+# Current Balance (so Jan 2026 roll-over = Dec 2025 current balance).
+# KEEP THESE IDENTICAL TO THE BILLING PORTAL (backend/routes/copperbook.py).
+FIXED_OPENING_MONTH = (2025, 1)
+FIXED_OPENING_BALANCE = 50_000.0
 
 def allowed_categories(department: str):
     return set(BASE_CATEGORIES) | set(DEPT_EXTRA_CATEGORIES.get(department, ()))
@@ -395,21 +399,22 @@ def _monthly_rollback_staff():
         b[1] += ap
 
     today = datetime.utcnow().date()
-    earliest_year = min(per_month)[0] if per_month else today.year
-    first = (earliest_year, 1)
-    last = max(max(per_month) if per_month else (today.year, today.month), (today.year, today.month))
+
+    # Chain always starts at the fixed opening month (Jan 2025).
+    # Anything dated before it is ignored (it is already inside the opening balance).
+    first = FIXED_OPENING_MONTH
+    last = max(max(per_month, default=first), (today.year, today.month))
 
     cash_overrides = {c.month: float(c.available_cash) for c in CopperBookMonthlyCash.query.all()}
 
     result = []
-    prev_current_balance = 0.0
+    prev_current_balance = FIXED_OPENING_BALANCE   # Jan 2025 roll-over = 50,000
     running_approved = 0.0
 
     y, m = first
     while (y, m) <= last:
-        if (y, m) == FIXED_OPENING_MONTH:
-            prev_current_balance = FIXED_OPENING_BALANCE
-
+        # No reset inside the loop: every month after the first rolls from
+        # the previous month's Current Balance.
         ce, ap = per_month.get((y, m), (0.0, 0.0))
 
         roll_over_balance = round(prev_current_balance, 2)
@@ -1286,8 +1291,10 @@ def download_employee_attachment(entry_id):
         headers={"Content-Disposition":
                  f'attachment; filename="{entry.attachment_original_name or entry.attachment_filename}"'},
     )
-
 def _apply_financehub_edit(req, data):
+    """Apply an edit made on the Billing Portal to this Staff-Portal request."""
+
+    # ── 1. Simple scalar fields ──────────────────────────────────────────
     dept = (data.get("department") or "").strip()
     if dept:
         dept = DEPARTMENT_ALIASES.get(dept, dept)
@@ -1310,12 +1317,15 @@ def _apply_financehub_edit(req, data):
     if "remarks" in data:
         req.remarks = (data.get("remarks") or "").strip() or None
 
-    amt = data.get("amount")
-    if amt is not None and amt != "":
-        try:
-            req.amount = float(amt)
-        except (TypeError, ValueError):
-            pass
+    # Non-payroll requests can have their amount edited directly.
+    # Payroll amount is always the sum of employee entries — recalculated below.
+    if not req.is_payroll:
+        amt = data.get("amount")
+        if amt is not None and amt != "":
+            try:
+                req.amount = float(amt)
+            except (TypeError, ValueError):
+                pass
 
     raw_ref = (data.get("reference_date") or "")
     raw_ref = str(raw_ref).strip()[:10]
@@ -1324,6 +1334,49 @@ def _apply_financehub_edit(req, data):
             req.reference_date = datetime.strptime(raw_ref, "%Y-%m-%d").date()
         except ValueError:
             return jsonify({"error": "Invalid reference_date (YYYY-MM-DD)."}), 400
+
+    # ── 2. Payroll employee entries ─────────────────────────────────────
+    entries_payload = data.get("employee_entries") or []
+    if req.is_payroll and isinstance(entries_payload, list) and entries_payload:
+        # Match by employee_id first, then by (case-insensitive) employee_name.
+        by_emp_id = {
+            str(e.employee_id): e
+            for e in req.employee_entries if e.employee_id is not None
+        }
+        by_name = {
+            (e.employee_name or "").strip().lower(): e
+            for e in req.employee_entries
+        }
+
+        for upd in entries_payload:
+            if not isinstance(upd, dict):
+                continue
+
+            entry = None
+            emp_id = upd.get("employee_id")
+            if emp_id is not None:
+                entry = by_emp_id.get(str(emp_id))
+            if entry is None:
+                name = (upd.get("employee_name") or "").strip().lower()
+                if name:
+                    entry = by_name.get(name)
+            if entry is None:
+                continue
+
+            for src in ("monthly_salary", "td_da", "total_amount", "status", "remarks"):
+                if src in upd and upd[src] is not None:
+                    try:
+                        if src in ("monthly_salary", "td_da", "total_amount"):
+                            setattr(entry, src, float(upd[src]))
+                        else:
+                            setattr(entry, src, upd[src])
+                    except (TypeError, ValueError):
+                        pass
+
+        # Keep the top-level amount consistent with the (possibly changed) entries.
+        req.amount = round(
+            sum(float(e.total_amount or 0) for e in req.employee_entries), 2
+        )
 
     db.session.commit()
     return jsonify({"message": "Edit synced.", "request": _serialize(req)}), 200

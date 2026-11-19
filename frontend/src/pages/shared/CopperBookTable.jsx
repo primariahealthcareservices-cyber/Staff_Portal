@@ -3,6 +3,10 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
+// Must match FIXED_OPENING_MONTH in backend/app/routes/copperbook.py (Jan 2025).
+// The opening row is always kept visible even when "Hide months with no activity" is ticked.
+const OPENING_MONTH = "2025-01";
+
 const STATUS_LABEL = {
   pending: "Pending",
   forwarded_to_ceo: "Forwarded to CEO",
@@ -362,7 +366,7 @@ export function PersonalAmountModal({ open, onClose, onSaved }) {
     setListSearch("");
     resetForm();
 
-    fetch(`${API}/copperbook/departments`, { headers: authHeaders() })
+    fetch(`${API}/copperbook/departments`, { headers: authHeaders(), cache: "no-store" })
       .then((r) => r.json())
       .then((d) => {
         if (Array.isArray(d.departments) && d.departments.length) setDepartments(d.departments);
@@ -376,7 +380,7 @@ export function PersonalAmountModal({ open, onClose, onSaved }) {
     let cancelled = false;
     setLoadingList(true);
     setListErr("");
-    fetch(`${API}/copperbook/personal-amount/summary`, { headers: authHeaders() })
+    fetch(`${API}/copperbook/personal-amount/summary`, { headers: authHeaders(), cache: "no-store" })
       .then(async (r) => {
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
@@ -400,7 +404,7 @@ export function PersonalAmountModal({ open, onClose, onSaved }) {
       try {
         const res = await fetch(
           `${API}/copperbook/personal-amount/history?customer=${encodeURIComponent(name)}`,
-          { headers: authHeaders() }
+          { headers: authHeaders(), cache: "no-store" }
         );
         const d = await res.json();
         if (!cancelled && res.ok) {
@@ -830,6 +834,10 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   // Personal Amount modal state
   const [showPersonalForm, setShowPersonalForm] = useState(false);
 
+  // Sequence guards: protect against overlapping refreshes
+  const loadSeq = useRef(0);
+  const rollbackSeq = useRef(0);
+
   const endpoint = mode === "inbox" ? "inbox" : "my";
 
   const currentUser = useMemo(() => {
@@ -839,18 +847,29 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   const isAdmin = ["SuperAdmin", "admin", "Corporate"].includes(currentUser?.role);
 
   const load = useCallback(() => {
+    const mySeq = ++loadSeq.current;
     setLoading(true);
-    fetch(`${API}/copperbook/${endpoint}`, { headers: authHeaders() })
+    fetch(`${API}/copperbook/${endpoint}`, { headers: authHeaders(), cache: "no-store" })
       .then((r) => r.json())
-      .then((d) => { setRows(d.requests || []); setLoading(false); })
-      .catch(() => setLoading(false));
+      .then((d) => {
+        if (mySeq !== loadSeq.current) return;   // a newer load won
+        setRows(d.requests || []);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (mySeq === loadSeq.current) setLoading(false);
+      });
   }, [endpoint]);
 
   const loadRollback = useCallback(async () => {
+    const mySeq = ++rollbackSeq.current;
     try {
-      const r = await fetch(`${API}/copperbook/monthly-rollback`, { headers: authHeaders() });
+      const r = await fetch(`${API}/copperbook/monthly-rollback`, {
+        headers: authHeaders(),
+        cache: "no-store",
+      });
       const d = await r.json();
-      if (r.ok && Array.isArray(d)) {
+      if (mySeq === rollbackSeq.current && r.ok && Array.isArray(d)) {
         setRollbackData(d);
         return d;
       }
@@ -861,6 +880,14 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   useEffect(() => {
     load();
     loadRollback();
+  }, [load, loadRollback]);
+
+  // Auto-refresh when the user returns to the tab — this is what makes edits
+  // made in the Billing portal show up without a manual click.
+  useEffect(() => {
+    const onFocus = () => { load(); loadRollback(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [load, loadRollback]);
 
   useEffect(() => {
@@ -878,11 +905,20 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
   useEffect(() => {
     if (!openId) { setDetail(null); return; }
     setDetailLoading(true);
-    fetch(`${API}/copperbook/${openId}`, { headers: authHeaders() })
+    fetch(`${API}/copperbook/${openId}`, { headers: authHeaders(), cache: "no-store" })
       .then((r) => r.json())
       .then((d) => { setDetail(d); setDetailLoading(false); })
       .catch(() => setDetailLoading(false));
   }, [openId]);
+
+  function reloadDetail() {
+    if (!openId) return;
+    setDetailLoading(true);
+    fetch(`${API}/copperbook/${openId}`, { headers: authHeaders(), cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => { setDetail(d); setDetailLoading(false); })
+      .catch(() => setDetailLoading(false));
+  }
 
   useEffect(() => {
     setPage(1);
@@ -890,6 +926,12 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
 
   function closeModal() {
     setOpenId(null);
+
+    // Pull latest rows + rollback — any edit committed on the server (whether
+    // from this portal or from Billing) is reflected the moment we exit.
+    load();
+    loadRollback();
+
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get("open")) {
@@ -1057,6 +1099,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     .filter((r) => rollYear === "all" || String(r.month).startsWith(rollYear))
     .filter((r) =>
       !rollHideEmpty ||
+      r.month === OPENING_MONTH ||
       Number(r.equity_added || 0) !== 0 ||
       Number(r.approved || 0) !== 0 ||
       Number(r.discrepancy || 0) !== 0 ||
@@ -1082,6 +1125,15 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
               </p>
             )}
           </div>
+          <button
+            className="tk-btn tk-btn-secondary"
+            onClick={reloadDetail}
+            disabled={detailLoading}
+            style={{ padding: "8px 16px", whiteSpace: "nowrap" }}
+            title="Re-fetch this request from the server"
+          >
+            {detailLoading ? "↻ Refreshing…" : "↻ Refresh"}
+          </button>
         </div>
 
         {detailLoading ? (
@@ -1346,12 +1398,18 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
                     const approval = Number(row.approved || 0);
                     const current = Number(row.current_balance || 0);
                     const disc = Number(row.discrepancy || 0);
+                    const isOpening = row.month === OPENING_MONTH;
 
                     return (
                       <tr key={row.month} style={{ borderTop: "1px solid #eef2f7" }}>
                         <td style={{ padding: "6px 10px", color: "#334155", fontWeight: 500 }}>{fmtMonthLabel(row.month)}</td>
                         <td style={{ padding: "6px 10px", textAlign: "right", color: eqAdded ? "#0f172a" : "#cbd5e1" }}>{fmtMoney(eqAdded)}</td>
-                        <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569" }}>{fmtMoney(rollOver)}</td>
+                        <td
+                          style={{ padding: "6px 10px", textAlign: "right", color: "#475569" }}
+                          title={isOpening ? `Fixed opening balance (${fmtMoney(rollOver)}) at the start of ${fmtMonthLabel(OPENING_MONTH)}` : undefined}
+                        >
+                          {fmtMoney(rollOver)}
+                        </td>
                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, color: actual < 0 ? "#e11d48" : "#0f172a" }}>{fmtMoney(actual)}</td>
                         <td style={{ padding: "6px 10px", textAlign: "right", color: approval ? "#0f172a" : "#cbd5e1" }}>{fmtMoney(approval)}</td>
                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 700, color: current < 0 ? "#e11d48" : "#065f46" }}>{fmtMoney(current)}</td>
@@ -1369,7 +1427,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
         </div>
       </div>
 
-      {/* ── Toolbar row 1: status tabs + search + Personal Amount button ── */}
+      {/* ── Toolbar row 1: status tabs + search + Refresh + Personal Amount ── */}
       <div className="tk-toolbar" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 10 }}>
         <div className="tk-filter-group" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {["all", "pending", "forwarded_to_ceo", "approved", "rejected"].map((s) => {
@@ -1394,6 +1452,18 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+
+        {/* Manual refresh */}
+        <button
+          type="button"
+          onClick={() => { load(); loadRollback(); }}
+          disabled={loading}
+          className="tk-btn tk-btn-secondary"
+          style={{ padding: "8px 12px", fontSize: 13, whiteSpace: "nowrap" }}
+          title="Pull latest data from server"
+        >
+          {loading ? "↻ Refreshing…" : "↻ Refresh"}
+        </button>
 
         {/* Personal Amount button */}
         <button
@@ -1554,6 +1624,10 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
                     r.finance_action_at ? `Finance · ${r.finance_action_by || ""}` :
                     "—";
                   const amt = resolveAmount(r);
+                  const hasEntries =
+                    (Number(r.pending_count) || 0) +
+                    (Number(r.approved_count) || 0) +
+                    (Number(r.rejected_count) || 0) > 0;
                   return (
                     <tr key={r.id} onClick={() => setOpenId(r.id)} style={{ cursor: "pointer" }}>
                       <td>
@@ -1568,7 +1642,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
                           ? r.assignee_names.join(", ")
                           : <span style={{ color: "#98a2b3" }}>
                               {r.is_payroll
-                                ? (r.employee_entries?.length ? "Payroll" : "Payroll (General)")
+                                ? (hasEntries ? "Payroll (per-employee)" : "Payroll (General)")
                                 : "Whole Department"}
                             </span>}
                       </td>
@@ -1669,7 +1743,7 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
       <PersonalAmountModal
         open={showPersonalForm}
         onClose={() => setShowPersonalForm(false)}
-        onSaved={() => { /* noop */ }}
+        onSaved={() => { loadRollback(); }}
       />
     </div>
   );
