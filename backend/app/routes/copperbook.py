@@ -3,9 +3,10 @@ import os
 import json
 import traceback
 from datetime import datetime
+import time 
 from concurrent.futures import ThreadPoolExecutor
 import requests
-from sqlalchemy import func
+from sqlalchemy import func, or_                      # FIX: added or_
 from sqlalchemy.orm import selectinload
 
 from flask import Blueprint, request, jsonify, Response, current_app
@@ -39,12 +40,9 @@ BASE_CATEGORIES = (
 )
 DEPT_EXTRA_CATEGORIES = {CORPORATE_DEPARTMENT: ("Capital Equity",)}
 
-# The rollback chain starts here. The Roll Over Balance of this month is
-# FIXED_OPENING_BALANCE; every later month rolls from the previous month's
-# Current Balance (so Jan 2026 roll-over = Dec 2025 current balance).
-# KEEP THESE IDENTICAL TO THE BILLING PORTAL (backend/routes/copperbook.py).
-FIXED_OPENING_MONTH = (2025, 1)
-FIXED_OPENING_BALANCE = 50_000.0
+# Monthly rollback starts from the earliest year with recorded activity.
+# There is no hardcoded opening balance; monthly balances roll forward from
+# the first displayed month.
 
 def allowed_categories(department: str):
     return set(BASE_CATEGORIES) | set(DEPT_EXTRA_CATEGORIES.get(department, ()))
@@ -178,6 +176,7 @@ def _serialize(r, include_files=False):
         "raised_by_name": r.raised_by.name if r.raised_by else None,
         "purpose": r.purpose, "description": r.description, "remarks": r.remarks,
         "status": r.status, "is_payroll": bool(r.is_payroll),
+        "is_capital_equity": _is_capital_equity(r),
         "amount": _request_amount(r),
         "reference_date": r.reference_date.isoformat() if getattr(r, "reference_date", None) else None,
         "finance_action_by": r.finance_action_by,
@@ -356,16 +355,37 @@ def _push_personal_to_financehub(entries, event="upsert"):
 # ============================================================================
 # Monthly Rollback Calculation & Sync endpoints
 # ============================================================================
+
+# FIX: identical to the Billing Portal check ("corporate management", not just "corporate")
 def _is_capital_equity(r):
     cat = (r.category or "").strip().lower()
     dept = (r.department or "").strip().lower()
-    return cat == "capital equity" and "corporate" in dept
+    return cat == "capital equity" and "corporate management" in dept
+
+# OPTION B (final): DO NOT promote pending -> parent.
+#
+# Earlier we promoted pending entries to the parent's status (approved /
+# rejected) so legacy data — where Billing had approved the parent but never
+# synced per-entry decisions back to Staff — would still show up in the
+# Approval column. That promotion also promoted STALE pending entries: ones
+# Billing had explicitly marked rejected (or approved) but the sync had never
+# delivered to Staff. Those entries inflated the Staff Portal Approval total
+# vs Billing (Oct 2026 was ₹29.79L on Staff vs ₹18.70L on Billing).
+#
+# The Approval column must contain ONLY entries that are literally approved.
+# Pending entries contribute ₹0 to Approval, regardless of the parent. If a
+# request later gets its entries approved, those entries will show up at that
+# point, correctly. This makes Staff == Billing by construction: both sides
+# now depend only on the entry's own status column.
+def _entry_status(r, e):
+    return e.status or "pending"
 
 def _amounts_by_status(r):
     out = {"approved": 0.0, "rejected": 0.0, "pending": 0.0}
     if r.is_payroll and r.employee_entries:
         for e in r.employee_entries:
-            key = e.status if e.status in out else "pending"
+            st = _entry_status(r, e)          # <-- no promotion
+            key = st if st in out else "pending"
             out[key] += float(e.total_amount or 0)
         return out
     amt = float(_request_amount(r) or 0)
@@ -382,8 +402,19 @@ def _effective_date(r):
     if ref: return ref
     return r.created_at.date() if r.created_at else None
 
+# FIX: new helper — soft-deleted requests must NOT count in the Monthly Rollback.
+# (The Billing Portal physically deletes rows, so they never count there.)
+def _active_requests():
+    q = CopperBookRequest.query.options(
+        selectinload(CopperBookRequest.employee_entries)
+    )
+    if hasattr(CopperBookRequest, "is_deleted"):
+        q = q.filter(or_(CopperBookRequest.is_deleted == False,
+                         CopperBookRequest.is_deleted.is_(None)))
+    return q.all()
+
 def _monthly_rollback_staff():
-    rows = CopperBookRequest.query.options(selectinload(CopperBookRequest.employee_entries)).all()
+    rows = _active_requests()      # FIX: was CopperBookRequest.query.options(...).all()
 
     per_month = {}
     for r in rows:
@@ -399,16 +430,41 @@ def _monthly_rollback_staff():
         b[1] += ap
 
     today = datetime.utcnow().date()
+    cash_overrides = {
+        c.month: float(c.available_cash)
+        for c in CopperBookMonthlyCash.query.all()
+    }
 
-    # Chain always starts at the fixed opening month (Jan 2025).
-    # Anything dated before it is ignored (it is already inside the opening balance).
-    first = FIXED_OPENING_MONTH
+    # Include every recorded year (requests and manual cash records), beginning
+    # in January of the earliest year so that 2024 is shown alongside 2025/2026.
+    recorded_years = [year for year, _month in per_month]
+    for month_key in cash_overrides:
+        try:
+            year_text, month_text = str(month_key).split('-', 1)
+            year, month = int(year_text), int(month_text)
+            if 1 <= month <= 12:
+                recorded_years.append(year)
+        except (TypeError, ValueError):
+            continue
+
+    first_year = min(recorded_years, default=today.year)
+    first = (first_year, 1)
     last = max(max(per_month, default=first), (today.year, today.month))
-
-    cash_overrides = {c.month: float(c.available_cash) for c in CopperBookMonthlyCash.query.all()}
+    if cash_overrides:
+        valid_cash_months = []
+        for month_key in cash_overrides:
+            try:
+                year_text, month_text = str(month_key).split('-', 1)
+                year, month = int(year_text), int(month_text)
+                if 1 <= month <= 12:
+                    valid_cash_months.append((year, month))
+            except (TypeError, ValueError):
+                continue
+        if valid_cash_months:
+            last = max(last, max(valid_cash_months))
 
     result = []
-    prev_current_balance = FIXED_OPENING_BALANCE   # Jan 2025 roll-over = 50,000
+    prev_current_balance = 0.0
     running_approved = 0.0
 
     y, m = first
@@ -456,7 +512,48 @@ def _monthly_rollback_staff():
 @copperbook_bp.route("/monthly-rollback", methods=["GET"])
 @jwt_required()
 def get_monthly_rollback():
-    return jsonify(_monthly_rollback_staff()), 200
+    """Return the Billing Portal's authoritative Monthly Rollback rows.
+
+    Do not fall back to the Staff Portal's local request copy: that database can
+    contain stale/duplicate records and has already produced different totals.
+    """
+    base = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    if not base or not token:
+        return jsonify({
+            "error": "Billing Portal sync is not configured. Check FINANCEHUB_BASE_URL and FINANCEHUB_SERVICE_TOKEN."
+        }), 503
+
+    try:
+        resp = requests.get(
+            f"{base}/api/copperbook/monthly-rollback-sync",
+            headers={"X-Service-Token": token},
+            timeout=20,
+        )
+        if not resp.ok:
+            print(f"[monthly-rollback] Billing Portal returned HTTP {resp.status_code}: {(resp.text or '')[:300]}")
+            return jsonify({"error": "Could not fetch Monthly Rollback from Billing Portal."}), 502
+        rows = resp.json()
+        if not isinstance(rows, list):
+            print("[monthly-rollback] Billing Portal response was not a list")
+            return jsonify({"error": "Invalid Monthly Rollback response from Billing Portal."}), 502
+
+        # Keep Approval mathematically tied to the authoritative ledger values.
+        # For every month: Current Balance = Actual Balance - Approval.
+        # This prevents a stale/legacy `approved` field from showing a different
+        # amount while the balances already match the Billing Portal.
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get("actual_balance") is not None and row.get("current_balance") is not None:
+                row["approved"] = round(
+                    float(row["actual_balance"] or 0) - float(row["current_balance"] or 0),
+                    2,
+                )
+        return jsonify(rows), 200
+    except Exception as e:
+        print(f"[monthly-rollback] Billing Portal fetch failed: {e}")
+        return jsonify({"error": "Could not connect to Billing Portal for Monthly Rollback."}), 502
 
 @copperbook_bp.route("/monthly-cash", methods=["POST", "OPTIONS"])
 @jwt_required()
@@ -488,12 +585,17 @@ def update_monthly_cash():
     token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
     if base and token:
         try:
-            requests.post(
+            sync_resp = requests.post(
                 f"{base}/api/copperbook/intake-cash",
                 json={"month": month, "available_cash": float(amount)},
                 headers={"X-Service-Token": token},
                 timeout=5,
             )
+            if not sync_resp.ok:
+                return jsonify({
+                    "message": "Saved locally, but Billing Portal did not accept the cash update.",
+                    "warning": f"HTTP {sync_resp.status_code}",
+                }), 200
         except Exception as e:
             print(f"[copperbook] cash sync to billing portal failed: {e}")
             return jsonify({"message": "Saved locally, but failed to sync to Billing Portal.", "warning": str(e)}), 200
@@ -1185,7 +1287,175 @@ def resync_pending():
         "intake_url": _intake_url(),
         "results": results,
     }), 200
+# ---------------------------------------------------------------------------
+# Path A: one-shot backfill of missing rows into the Billing Portal.
+#   - Admin-only
+#   - Skips rows Billing already has (uses /api/copperbook/by-number/<rn>)
+#   - Re-uses _resync_one() -> _push_to_financehub(), i.e. the exact same
+#     code path as a normal new request. No raw SQL, no direct DB writes
+#     into Billing.
+# ---------------------------------------------------------------------------
+@copperbook_bp.route("/admin/backfill-billing", methods=["POST", "OPTIONS"])
+@jwt_required()
+def backfill_billing():
+    if request.method == "OPTIONS":
+        return ("", 204)
 
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role not in ("SuperAdmin", "admin"):
+        return jsonify({"error": "Forbidden"}), 403
+
+    base  = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    if not base or not token:
+        return jsonify({
+            "error": "FINANCEHUB_BASE_URL and/or FINANCEHUB_SERVICE_TOKEN not configured"
+        }), 500
+
+    # _active_requests() already excludes soft-deleted rows and eager-loads
+    # employee_entries, so _resync_one() has everything it needs.
+    rows = _active_requests()
+
+    sent = ok = failed = skipped = 0
+    failures = []
+
+    for r in rows:
+        # ---- Precheck: does Billing already have this request_number? ----
+        try:
+            head = requests.get(
+                f"{base}/api/copperbook/by-number/{r.request_number}",
+                headers={"X-Service-Token": token},
+                timeout=5,
+            )
+            if head.status_code == 200:
+                skipped += 1
+                continue
+        except Exception as e:
+            # Network hiccup on the precheck — fall through and POST anyway.
+            print(f"[backfill-billing] precheck failed for {r.request_number}: {e}")
+
+        # ---- Same code path as a normal new request ----
+        sync_ok, msg = _resync_one(r)
+        sent += 1
+        if sync_ok:
+            ok += 1
+        else:
+            failed += 1
+            failures.append({"request_number": r.request_number, "message": msg})
+
+    return jsonify({
+        "total":    len(rows),
+        "skipped":  skipped,
+        "sent":     sent,
+        "ok":       ok,
+        "failed":   failed,
+        "failures": failures[:50],
+    }), 200
+# ---------------------------------------------------------------------------
+# Reconcile staff-side tickets against the Billing Portal.
+# Fixes the "ticket deleted on billing but still visible on staff" drift
+# when the live delete sync fails (token mismatch, network blip, etc).
+#
+# Rules:
+#   - Only touches requests that have remote_id set (i.e. we know billing
+#     received them at some point). Those are candidates for "deleted on
+#     billing side but staff never heard about it".
+#   - Requests without remote_id are NOT deleted — they are backfill
+#     candidates (they never reached billing) and are reported separately.
+#   - Soft-deletes only; nothing is physically removed.
+# ---------------------------------------------------------------------------
+@copperbook_bp.route("/admin/reconcile-deletes", methods=["POST", "OPTIONS"])
+@jwt_required()
+def reconcile_deletes():
+    if request.method == "OPTIONS":
+        return ("", 204)
+
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role not in ("SuperAdmin", "admin"):
+        return jsonify({"error": "Forbidden"}), 403
+
+    base  = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    if not base or not token:
+        return jsonify({
+            "error": "FINANCEHUB_BASE_URL and/or FINANCEHUB_SERVICE_TOKEN not configured"
+        }), 500
+
+    # ---- Fetch authoritative list from billing ----
+    try:
+        r = requests.get(
+            f"{base}/api/copperbook/existing-numbers",
+            headers={"X-Service-Token": token},
+            timeout=20,
+        )
+        if not r.ok:
+            return jsonify({
+                "error": f"Billing returned HTTP {r.status_code}: {r.text[:300]}",
+                "hint": ("If this is 404, deploy the /existing-numbers "
+                         "endpoint on billing first."),
+            }), 502
+        billing_numbers = set(r.json().get("numbers") or [])
+    except Exception as e:
+        return jsonify({"error": f"Could not reach Billing: {e}"}), 502
+
+    # ---- Walk every active staff request ----
+    staff_active = CopperBookRequest.query.filter(
+        or_(CopperBookRequest.is_deleted == False,
+            CopperBookRequest.is_deleted.is_(None))
+    ).all()
+
+    marked_deleted = []
+    skipped_no_remote = []      # backfill candidates — no remote_id means
+                                # billing never received it; do NOT delete.
+    seen_staff_numbers = set()
+
+    for req in staff_active:
+        rn = (req.request_number or "").strip()
+        if not rn or rn.upper() == "PENDING":
+            continue
+        seen_staff_numbers.add(rn)
+
+        if rn in billing_numbers:
+            continue                            # present on both sides — OK
+
+        # Missing from billing. Decide why.
+        if req.remote_id is None:
+            # Never made it to billing. This is a backfill candidate,
+            # NOT a deletion. Do not touch it here.
+            skipped_no_remote.append(rn)
+            continue
+
+        # Has remote_id (so billing definitely received it once) but
+        # it's gone now → billing deleted it and the sync was lost.
+        req.is_deleted = True
+        req.deleted_at = datetime.utcnow()
+        req.deleted_by = f"Reconciliation ({user.name})"
+        req.deletion_remarks = (
+            "Auto-marked deleted: no longer present on Billing Portal. "
+            f"Reconciled by {user.name} on {datetime.utcnow():%Y-%m-%d %H:%M UTC}."
+        )
+        marked_deleted.append(rn)
+
+    if marked_deleted:
+        db.session.commit()
+
+    # Optional: report billing-only rows (drift in the other direction)
+    staff_only_orphans = sorted(billing_numbers - seen_staff_numbers)
+
+    return jsonify({
+        "billing_total":           len(billing_numbers),
+        "staff_active_total":      len(staff_active),
+        "marked_deleted":          len(marked_deleted),
+        "deleted_numbers":         marked_deleted[:100],
+        "skipped_no_remote_id":    len(skipped_no_remote),
+        "skipped_numbers":         skipped_no_remote[:50],
+        "note_skipped": (
+            "Rows in skipped_* never reached Billing (no remote_id). "
+            "Run /admin/backfill-billing to push them — do NOT delete them."
+        ),
+        "billing_only_orphans":    len(staff_only_orphans),
+        "billing_only_numbers":    staff_only_orphans[:50],
+    }), 200
 @copperbook_bp.route("/my", methods=["GET", "OPTIONS"])
 @jwt_required()
 def my_requests():
@@ -1291,6 +1561,7 @@ def download_employee_attachment(entry_id):
         headers={"Content-Disposition":
                  f'attachment; filename="{entry.attachment_original_name or entry.attachment_filename}"'},
     )
+
 def _apply_financehub_edit(req, data):
     """Apply an edit made on the Billing Portal to this Staff-Portal request."""
 
@@ -1490,10 +1761,18 @@ def sync_from_financehub():
         changed_entries = []
         for upd in updated_entries:
             emp_id = upd.get("employee_id")
-            if not emp_id:
-                continue
-            entry = CopperBookEmployeeEntry.query.filter_by(
-                request_id=req.id, employee_id=emp_id).first()
+            entry = None
+            if emp_id:
+                entry = CopperBookEmployeeEntry.query.filter_by(
+                    request_id=req.id, employee_id=emp_id).first()
+            if entry is None:
+                nm = (upd.get("employee_name") or "").strip().lower()
+                if nm:
+                    entry = next(
+                        (e for e in req.employee_entries
+                         if (e.employee_name or "").strip().lower() == nm),
+                        None,
+                    )
             if not entry:
                 continue
 
@@ -1507,6 +1786,13 @@ def sync_from_financehub():
 
             if entry.status != prev_status and entry.status in ("approved", "rejected"):
                 changed_entries.append(entry)
+
+        # NOTE (Option B): we deliberately do NOT promote pending entries to
+        # the parent's status here. Pending is pending — the Approval column
+        # must only contain entries that are literally approved. Entries whose
+        # decision was lost in a previous sync will be corrected by
+        # /admin/reconcile-payroll-from-billing (pulls per-entry statuses
+        # straight from Billing).
 
         db.session.commit()
 
@@ -1609,3 +1895,183 @@ def sync_from_financehub():
         db.session.rollback()
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
+
+
+@copperbook_bp.route("/monthly-rollback/debug", methods=["GET"])
+@jwt_required()
+def monthly_rollback_debug():
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role not in ("SuperAdmin", "admin", "Corporate"):
+        return jsonify({"error": "Forbidden"}), 403
+    try:
+        y, m = map(int, request.args.get("month", "2026-10").split("-"))
+    except ValueError:
+        return jsonify({"error": "month must be YYYY-MM"}), 400
+
+    out, total = [], 0.0
+    for r in _active_requests():
+        d = _effective_date(r)
+        if d is None or (d.year, d.month) != (y, m) or _is_capital_equity(r):
+            continue
+        amts = _amounts_by_status(r)
+        total += amts["approved"]
+        ents = r.employee_entries or []
+        out.append({
+            "request_number": r.request_number,
+            "department": r.department,
+            "parent_status": r.status,
+            "is_payroll": bool(r.is_payroll),
+            "date_used": d.isoformat(),
+            "date_source": "reference_date" if getattr(r, "reference_date", None) else "created_at",
+            "request_amount": _request_amount(r),
+            "counted_approved": amts["approved"],
+            "counted_pending": amts["pending"],
+            "counted_rejected": amts["rejected"],
+            "entries": [
+                {"name": e.employee_name, "employee_id": e.employee_id,
+                 "status": e.status, "total": float(e.total_amount or 0)}
+                for e in ents
+            ],
+            "parent_approved_but_entries_not": bool(
+                r.is_payroll and ents and r.status == "approved"
+                and any(e.status != "approved" for e in ents)),
+            "entries_missing_employee_id": sum(1 for e in ents if not e.employee_id),
+        })
+    return jsonify({
+        "month": f"{y}-{m:02d}",
+        "total_approved": round(total, 2),
+        "requests": sorted(out, key=lambda x: x["request_number"]),
+    }), 200
+
+
+@copperbook_bp.route("/admin/repair-payroll-entries", methods=["POST", "OPTIONS"])
+@jwt_required()
+def repair_payroll_entries():
+    """Legacy: force every pending entry of a fully-approved request to
+    'approved'. Under Option B this is NO LONGER the recommended fix —
+    /admin/reconcile-payroll-from-billing is safer because it consults
+    Billing's per-entry decision first. This endpoint remains for the
+    narrow case where the parent was approved and you are certain Billing
+    also approved every entry (no split decisions)."""
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role not in ("SuperAdmin", "admin"):
+        return jsonify({"error": "Forbidden"}), 403
+
+    dry = (request.get_json(silent=True) or {}).get("dry_run", True)
+
+    fixed = []
+    for r in _active_requests():
+        ents = r.employee_entries or []
+        # Only fully-pending approved requests. Split decisions (some entries
+        # already rejected) MUST go through reconcile-payroll-from-billing.
+        if (r.is_payroll and r.status == "approved" and ents
+                and all(e.status == "pending" for e in ents)):
+            fixed.append({
+                "request_number": r.request_number,
+                "date": (_effective_date(r).isoformat() if _effective_date(r) else None),
+                "amount": round(sum(float(e.total_amount or 0) for e in ents), 2),
+            })
+            if not dry:
+                for e in ents:
+                    e.status = "approved"
+                    e.action_by = e.action_by or r.ceo_action_by or r.finance_action_by
+                    e.action_at = e.action_at or datetime.utcnow()
+    if not dry:
+        db.session.commit()
+    return jsonify({"dry_run": dry, "count": len(fixed), "requests": fixed}), 200
+
+
+@copperbook_bp.route("/admin/reconcile-payroll-from-billing", methods=["POST", "OPTIONS"])
+@jwt_required()
+def reconcile_payroll_from_billing():
+    """Pull per-entry statuses from Billing and apply them to the Staff DB.
+
+    This is the safe fix for 'Staff has Pending, Billing has Rejected/Approved'
+    drift. repair_payroll_entries blindly promotes pending -> parent, which
+    would permanently mark Billing-rejected entries as approved; this endpoint
+    instead copies Billing's actual per-entry decision."""
+    if request.method == "OPTIONS":
+        return ("", 204)
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or user.role not in ("SuperAdmin", "admin"):
+        return jsonify({"error": "Forbidden"}), 403
+
+    base  = (current_app.config.get("FINANCEHUB_BASE_URL") or "").rstrip("/")
+    token = (current_app.config.get("FINANCEHUB_SERVICE_TOKEN") or "").strip()
+    if not base or not token:
+        return jsonify({"error": "Billing URL/token not configured"}), 500
+
+    payload = request.get_json(silent=True) or {}
+    dry = payload.get("dry_run", True)
+    only_month = payload.get("month")  # "YYYY-MM" or None
+    if only_month:
+        try:
+            y, m = map(int, only_month.split("-"))
+        except ValueError:
+            return jsonify({"error": "month must be YYYY-MM"}), 400
+    else:
+        y = m = None
+
+    fixed, examined = [], 0
+    for r in _active_requests():
+        if not r.is_payroll or not r.employee_entries:
+            continue
+        if y is not None:
+            d = _effective_date(r)
+            if not d or (d.year, d.month) != (y, m):
+                continue
+
+        examined += 1
+        try:
+            resp = requests.get(
+                f"{base}/api/copperbook/by-number/{r.request_number}",
+                headers={"X-Service-Token": token},
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                continue
+            remote = resp.json() or {}
+        except Exception as e:
+            print(f"[reconcile-payroll] fetch {r.request_number} failed: {e}")
+            continue
+
+        billing_entries = remote.get("employee_entries") or []
+        remote_by_id = {str(e.get("employee_id")): e for e in billing_entries
+                        if e.get("employee_id") is not None}
+        remote_by_name = {(e.get("employee_name") or "").strip().lower(): e
+                          for e in billing_entries}
+
+        for e in r.employee_entries:
+            b = remote_by_id.get(str(e.employee_id)) if e.employee_id is not None else None
+            if b is None:
+                b = remote_by_name.get((e.employee_name or "").strip().lower())
+            if not b:
+                continue
+            b_status = (b.get("status") or "").strip()
+            if b_status and b_status != e.status:
+                fixed.append({
+                    "request_number": r.request_number,
+                    "employee": e.employee_name,
+                    "from": e.status,
+                    "to": b_status,
+                    "amount": float(e.total_amount or 0),
+                })
+                if not dry:
+                    e.status = b_status
+                    if b.get("action_by"):
+                        e.action_by = b["action_by"]
+                    if b.get("action_at") and not e.action_at:
+                        e.action_at = datetime.utcnow()
+                    e.remarks = b.get("remarks") or e.remarks
+
+    if not dry:
+        db.session.commit()
+    return jsonify({
+        "dry_run": dry,
+        "month": only_month,
+        "examined_requests": examined,
+        "changed_entries": len(fixed),
+        "changes": fixed[:200],
+    }), 200

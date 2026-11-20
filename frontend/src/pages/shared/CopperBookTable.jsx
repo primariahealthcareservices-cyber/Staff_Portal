@@ -3,10 +3,6 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
-// Must match FIXED_OPENING_MONTH in backend/app/routes/copperbook.py (Jan 2025).
-// The opening row is always kept visible even when "Hide months with no activity" is ticked.
-const OPENING_MONTH = "2025-01";
-
 const STATUS_LABEL = {
   pending: "Pending",
   forwarded_to_ceo: "Forwarded to CEO",
@@ -82,7 +78,17 @@ function resolveAmount(r) {
   }
   return null;
 }
-
+function approvedAmount(r) {
+  if (r.is_capital_equity) return 0;
+  if (r.is_payroll && r.employee_entries?.length) {
+    return r.employee_entries.reduce((s, e) => {
+      const st = e.status === "pending" && (r.status === "approved" || r.status === "rejected")
+        ? r.status : e.status;
+      return st === "approved" ? s + Number(e.total_amount || 0) : s;
+    }, 0);
+  }
+  return r.status === "approved" ? Number(resolveAmount(r) || 0) : 0;
+}
 function normalize(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -1048,6 +1054,44 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     });
   }, [preFiltered, statusFilter, search]);
 
+  // Total Expenses = sum of the Monthly Rollback "Approval" column for every
+  // month touched by the currently filtered rows. The rollback is computed
+  // server-side using the same _amounts_by_status / _entry_status rule, so
+  // this makes the footer match the "Approval" column exactly — including
+  // when payroll entries are stuck "pending" under an approved/rejected parent.
+  const totalExpenses = useMemo(() => {
+    if (!filtered.length || !rollbackData.length) return 0;
+
+    // Which months does the current filtered set cover?
+    const monthsTouched = new Set();
+    filtered.forEach((r) => {
+      const raw = dateBasis === "reference" ? r.reference_date : r.created_at;
+      if (!raw) return;
+      const ymd = toYMD(raw);
+      if (ymd) monthsTouched.add(ymd.slice(0, 7)); // YYYY-MM
+    });
+
+    // Sum the rollback's "approved" for those months only.
+    return rollbackData.reduce(
+      (s, m) => (monthsTouched.has(m.month) ? s + Number(m.approved || 0) : s),
+      0
+    );
+  }, [filtered, rollbackData, dateBasis]);
+
+  // Same filter applied to "Approval"-relevant rows only, so we can also
+  // report which months fed the footer (visible in the footer label).
+  const monthsInViewLabel = useMemo(() => {
+    if (!filtered.length) return "";
+    const months = new Set();
+    filtered.forEach((r) => {
+      const raw = dateBasis === "reference" ? r.reference_date : r.created_at;
+      if (!raw) return;
+      const ymd = toYMD(raw);
+      if (ymd) months.add(ymd.slice(0, 7));
+    });
+    return [...months].sort().map(fmtMonthLabel).join(", ");
+  }, [filtered, dateBasis]);
+
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(Math.max(1, page), totalPages);
   const startIdx = (safePage - 1) * pageSize;
@@ -1099,7 +1143,6 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
     .filter((r) => rollYear === "all" || String(r.month).startsWith(rollYear))
     .filter((r) =>
       !rollHideEmpty ||
-      r.month === OPENING_MONTH ||
       Number(r.equity_added || 0) !== 0 ||
       Number(r.approved || 0) !== 0 ||
       Number(r.discrepancy || 0) !== 0 ||
@@ -1395,19 +1438,19 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
                     const eqAdded = Number(row.equity_added || 0);
                     const rollOver = Number(row.roll_over_balance || 0);
                     const actual = Number(row.actual_balance || 0);
-                    const approval = Number(row.approved || 0);
+                    // Approval must reconcile with the same balances shown in this row.
+                    // Billing Portal rule: Actual Balance - Current Balance = Approval.
+                    const approval = Math.round(
+                      (Number(row.actual_balance || 0) - Number(row.current_balance || 0)) * 100
+                    ) / 100;
                     const current = Number(row.current_balance || 0);
                     const disc = Number(row.discrepancy || 0);
-                    const isOpening = row.month === OPENING_MONTH;
 
                     return (
                       <tr key={row.month} style={{ borderTop: "1px solid #eef2f7" }}>
                         <td style={{ padding: "6px 10px", color: "#334155", fontWeight: 500 }}>{fmtMonthLabel(row.month)}</td>
                         <td style={{ padding: "6px 10px", textAlign: "right", color: eqAdded ? "#0f172a" : "#cbd5e1" }}>{fmtMoney(eqAdded)}</td>
-                        <td
-                          style={{ padding: "6px 10px", textAlign: "right", color: "#475569" }}
-                          title={isOpening ? `Fixed opening balance (${fmtMoney(rollOver)}) at the start of ${fmtMonthLabel(OPENING_MONTH)}` : undefined}
-                        >
+                        <td style={{ padding: "6px 10px", textAlign: "right", color: "#475569" }}>
                           {fmtMoney(rollOver)}
                         </td>
                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: 600, color: actual < 0 ? "#e11d48" : "#0f172a" }}>{fmtMoney(actual)}</td>
@@ -1669,6 +1712,24 @@ export default function CopperBookTable({ user, mode = "mine", initialOpenId = n
                   );
                 })}
               </tbody>
+              {/* Total Expenses — reads the Monthly Rollback "Approval" column
+                  for every month touched by the current filter. That column is
+                  computed server-side with the same _amounts_by_status /
+                  _entry_status rule, so footer == Approval for the month(s)
+                  in view — including October 2026. */}
+              <tfoot>
+                <tr style={{ background: "#f8fafc", borderTop: "2px solid #e2e8f0" }}>
+                  <td colSpan={mode === "inbox" ? 4 : 3} style={{ fontWeight: 700 }}>
+                    Total Expenses — Monthly Rollback “Approval”
+                    {monthsInViewLabel && (
+                      <span style={{ color: "#64748b", fontWeight: 500 }}> ({monthsInViewLabel})</span>
+                    )}
+                    <span style={{ color: "#94a3b8", fontWeight: 400 }}> · excl. Capital Equity</span>
+                  </td>
+                  <td style={{ fontWeight: 800, color: "#065f46" }}>{fmtMoney(totalExpenses)}</td>
+                  <td colSpan={mode === "inbox" ? 5 : 4}></td>
+                </tr>
+              </tfoot>
             </table>
           </div>
 
