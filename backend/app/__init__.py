@@ -73,6 +73,7 @@ def create_app():
     from app.routes.work_reports import work_reports_bp
     from app.routes.tickets import tickets_bp
     from app.routes.copperbook import copperbook_bp
+    from app.routes.todo import todo_bp
 
     # ── Register blueprints with their URL prefixes ─────────────────────
     app.register_blueprint(auth_bp,          url_prefix="/api/auth")
@@ -83,6 +84,7 @@ def create_app():
     app.register_blueprint(work_reports_bp,  url_prefix="/api/workreports")
     app.register_blueprint(tickets_bp,       url_prefix="/api/tickets")
     app.register_blueprint(copperbook_bp,    url_prefix="/api/copperbook")
+    app.register_blueprint(todo_bp, url_prefix="/api/todo")
 
     # ── Create any missing tables (safe, non-destructive) ───────────────
     with app.app_context():

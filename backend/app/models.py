@@ -222,3 +222,69 @@ class TicketStatusHistory(db.Model):
         nullable=False,
     )
     changed_at = db.Column(db.DateTime, server_default=db.func.now())
+
+
+# =========================================================================
+# TO-DO LIST MODELS  (shared with BillingPortal — same DB)
+# =========================================================================
+class TodoTask(db.Model):
+    __tablename__ = "todo_tasks"
+
+    id          = db.Column(db.Integer, primary_key=True)
+    task_number = db.Column(db.String(30), unique=True, nullable=False)
+    title       = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text)
+
+    assigned_to_id      = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    assigned_to_name    = db.Column(db.String(150), nullable=True)
+    assigned_department = db.Column(db.String(100), nullable=True)
+
+    assigned_by_id    = db.Column(db.Integer, nullable=True)   # NO FK (CEO lives in billing_portal)
+    assigned_by_name  = db.Column(db.String(150), nullable=True)
+    assigned_by_email = db.Column(db.String(150), nullable=True)
+
+    assigned_date = db.Column(db.Date, nullable=False)
+    due_date      = db.Column(db.Date, nullable=False)
+
+    priority = db.Column(
+        db.Enum("low", "medium", "high", "urgent", name="todo_priority"),
+        nullable=False, default="medium",
+    )
+    status = db.Column(
+        db.Enum("pending", "in_progress", "completed", "cancelled", name="todo_status"),
+        nullable=False, default="pending",
+    )
+
+    remarks = db.Column(db.Text)
+
+    attachment_data     = db.Column(db.LargeBinary(length=(2**32) - 1), nullable=True)
+    attachment_filename = db.Column(db.String(255), nullable=True)
+    attachment_mimetype = db.Column(db.String(100), nullable=True)
+
+    completed_at = db.Column(db.DateTime, nullable=True)
+    created_at   = db.Column(db.DateTime, server_default=db.func.now())
+    updated_at   = db.Column(db.DateTime, server_default=db.func.now(), onupdate=db.func.now())
+
+    assigned_to = db.relationship("User", foreign_keys=[assigned_to_id])
+
+
+class TodoTaskHistory(db.Model):
+    __tablename__ = "todo_task_history"
+
+    id              = db.Column(db.Integer, primary_key=True)
+    task_id         = db.Column(
+        db.Integer, db.ForeignKey("todo_tasks.id", ondelete="CASCADE"), nullable=False,
+    )
+    action          = db.Column(db.String(50), nullable=False)
+    old_value       = db.Column(db.Text)
+    new_value       = db.Column(db.Text)
+    changed_by_id   = db.Column(db.Integer, nullable=True)     # NO FK
+    changed_by_name = db.Column(db.String(150), nullable=True)
+    note            = db.Column(db.Text)
+    created_at      = db.Column(db.DateTime, server_default=db.func.now())
+
+    task = db.relationship(
+        "TodoTask", backref=db.backref("history", cascade="all, delete-orphan"),
+    )

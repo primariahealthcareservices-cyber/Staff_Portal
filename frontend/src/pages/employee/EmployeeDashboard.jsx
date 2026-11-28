@@ -4,7 +4,7 @@ import MyAttendance from "./MyAttendance";
 import WorkReport from "./WorkReport";
 import TicketManagement from "../shared/TicketManagement";
 import "./EmployeeDashboard.css";
-
+import TodoList from "./TodoList";
 const API = import.meta.env.VITE_API_URL || "/api";
 const LOGO_SRC = "/primaria.png";
 
@@ -80,6 +80,7 @@ function Sidebar({ active, setActive, unreadCount, onLogout, open, onClose }) {
     { key: "attendance",    label: "My Attendance",  icon: "📅" },
     { key: "leave",         label: "Leave Request",  icon: "📝" },
     { key: "workreports",   label: "Work Reports",   icon: "📊" },
+    { key: "todo",          label: "To-Do List",     icon: "✅" },
     { key: "tickets",       label: "Tickets",        icon: "🎫" },
     { key: "profile",       label: "Profile",        icon: "👤" },
     {
@@ -1108,6 +1109,7 @@ const EmployeeDashboard = () => {
         {active === "attendance"    && <MyAttendance />}
         {active === "leave"         && <LeaveTab />}
         {active === "workreports"   && <WorkReport />}
+        {active === "todo" && <TodoList />}
         {active === "tickets"       && <TicketManagement user={user} allEmployees={allEmployees} />}
         {active === "profile"       && <ProfileTab />}
         {active === "notifications" && <NotificationsTab onRead={fetchUnread} />}
